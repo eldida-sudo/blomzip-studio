@@ -4148,3 +4148,64 @@ button.active {
 .archive-back-to-top:focus-visible {
   background: #405c3f;
 }
+
+/* Editorial workflow strip */
+.studio-workflow {
+  padding: 13px 0 15px;
+  border-top: 1px solid #d8cebc;
+  border-bottom: 1px solid #d8cebc;
+}
+.studio-workflow-label {
+  color: #52664e;
+  margin: 0 0 12px;
+}
+.studio-workflow-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.studio-workflow-steps li {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+  padding: 0 12px;
+  border-left: 1px solid #d8cebc;
+}
+.studio-workflow-steps li:first-child {
+  border-left: 0;
+  padding-left: 0;
+}
+.studio-workflow-number {
+  font-family: Georgia, serif;
+  font-size: 24px;
+  line-height: 1;
+  color: #65765e;
+  font-variant-numeric: lining-nums;
+  flex: 0 0 auto;
+}
+.studio-workflow-steps strong {
+  display: block;
+  font-family: Georgia, serif;
+  font-size: 17px;
+  line-height: 1.18;
+  font-weight: 400;
+  color: #243126;
+  margin-bottom: 4px;
+}
+.studio-workflow-steps small {
+  display: block;
+  color: #566054;
+  font-size: 12px;
+  line-height: 1.45;
+}
+@media (max-width: 1050px) {
+  .studio-workflow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 0; }
+  .studio-workflow-steps li:nth-child(odd) { border-left: 0; padding-left: 0; }
+}
+@media (max-width: 480px) {
+  .studio-workflow-steps { grid-template-columns: 1fr; }
+  .studio-workflow-steps li { border-left: 0; padding-left: 0; }
+}
