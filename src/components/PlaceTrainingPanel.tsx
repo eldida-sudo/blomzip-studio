@@ -15,6 +15,7 @@ import { isRecordEligibleNow } from "../utils/externalClassification";
 import { isPlaceDetailRecord } from "../utils/placeDetail";
 import { createAnchorImageBackup, importAnchorImageBackup } from "../utils/placeAnchorBackup";
 import { getAnchorImages, putAnchorImage, type StoredAnchorImage } from "../utils/placeAnchorStore";
+import { ANCHOR_IMAGES_RESTORED_EVENT } from "../utils/placeAnchorRecovery";
 import {
   addPlaceAnchors,
   countRemainingCandidates,
@@ -133,6 +134,12 @@ export function PlaceTrainingPanel({
       cancelled = true;
     };
   }, [anchorIdKey, anchorReloadCount]);
+
+  useEffect(() => {
+    const reload = () => setAnchorReloadCount((count) => count + 1);
+    window.addEventListener(ANCHOR_IMAGES_RESTORED_EVENT, reload);
+    return () => window.removeEventListener(ANCHOR_IMAGES_RESTORED_EVENT, reload);
+  }, []);
 
   useEffect(
     () => () => {
@@ -730,7 +737,7 @@ export function PlaceTrainingPanel({
         tone: errors > 0 ? "error" : "info",
         text: `Import finished: ${added} added, ${skipped} skipped (already present), ${errors} error(s).`,
       });
-      setAnchorReloadCount((count) => count + 1);
+      window.dispatchEvent(new Event(ANCHOR_IMAGES_RESTORED_EVENT));
     } catch {
       setBackupStatus({ tone: "error", text: "Could not read the selected file. Nothing was imported." });
     } finally {
