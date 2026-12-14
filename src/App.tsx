@@ -126,7 +126,7 @@ declare global {
 
 type ViewFilter = "all" | "favorites" | "hero";
 
-type SuggestionFilter = "all" | EntrySuggestionCategory;
+type SuggestionFilter = "all" | "verified-detail" | EntrySuggestionCategory;
 type GallerySortMode = "date" | "place";
 
 type BatchImportFeedback = BatchImportOutcome;
@@ -190,7 +190,8 @@ const SUGGESTION_FILTER_OPTIONS: Array<{ value: SuggestionFilter; label: string 
   { value: "favorite-candidate", label: "Favorite candidates" },
   { value: "strong-change", label: "Strong change / comparison value" },
   { value: "overview-image", label: "Overview images" },
-  { value: "detail-image", label: "Detail images" },
+  { value: "detail-image", label: "Detail candidates" },
+  { value: "verified-detail", label: "Verified details" },
   { value: "by-place", label: "By place" },
   { value: "needs-review", label: "Needs review" },
   { value: "low-confidence", label: "Low confidence" },
@@ -515,25 +516,39 @@ function appThumbnailDebug(event: string, details: Record<string, unknown>) {
 }
 
 const PLACE_MATCH_PROMPT_VERSION = 7;
+const DETAIL_REVIEW_VERSION = 1;
+const DETAIL_REVIEW_BATCH_SIZE = 10;
+
+function isVerifiedDetail(record: ImageRecord | undefined): boolean {
+  const assessment = record?.placeFrameAssessment;
+  return isPlaceDetailRecord(record) || Boolean(
+    assessment?.detailReviewVersion === DETAIL_REVIEW_VERSION &&
+    assessment.frameType === "close-up" && assessment.confidence >= 0.8
+  );
+}
 
 async function runImportedBatchPreflight(options: {
   visit: Visit;
   batchId?: string;
   recordIds?: string[];
+  detailOnly?: boolean;
   provider: VisionProvider;
   commitVisit: (updater: Visit | null | ((current: Visit | null) => Visit | null)) => void;
   commitTraining: (updater: (current: PlaceTrainingState) => PlaceTrainingState) => void;
   setProgress: (progress: { completed: number; total: number; failed: number; running: boolean } | null) => void;
   setAutoRunBatchId: (batchId: string) => void;
 }): Promise<void> {
-  const { visit, batchId, recordIds, provider, commitVisit, commitTraining, setProgress, setAutoRunBatchId } = options;
+  const { visit, batchId, recordIds, detailOnly = false, provider, commitVisit, commitTraining, setProgress, setAutoRunBatchId } = options;
   const targetRecordIds = recordIds ? new Set(recordIds) : null;
   const targets = (visit.imageRecords ?? []).filter(
     (record) =>
       (targetRecordIds ? targetRecordIds.has(record.id) : record.importBatchId === batchId) &&
       Boolean(record.thumbnailUrl) &&
-      isPlaceMatchEligible(record) &&
-      record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
+      (detailOnly
+        ? !isExternalRecord(record) && !isPlaceDetailRecord(record) &&
+          record.placeFrameAssessment?.detailReviewVersion !== DETAIL_REVIEW_VERSION
+        : isPlaceMatchEligible(record) &&
+          record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION)
   );
   let completed = 0;
   let failed = 0;
@@ -557,6 +572,7 @@ async function runImportedBatchPreflight(options: {
       const placeFrameAssessment = {
         ...rawPlaceFrameAssessment,
         matchPromptVersion: PLACE_MATCH_PROMPT_VERSION,
+        detailReviewVersion: DETAIL_REVIEW_VERSION,
       };
 
       assessedRecordIds.add(imageRecord.id);
@@ -583,7 +599,7 @@ async function runImportedBatchPreflight(options: {
             placeFrameAssessment.frameType === "focused-place") &&
           placeFrameAssessment.confidence >= 0.85;
         const autoMarkOverview =
-          ((placeFrameAssessment.frameType === "courtyard-overview" &&
+          !detailOnly && ((placeFrameAssessment.frameType === "courtyard-overview" &&
             placeFrameAssessment.confidence >= 0.8) ||
             broadMultiZoneFrame) &&
           isPlaceMatchEligible(currentRecord);
@@ -610,7 +626,7 @@ async function runImportedBatchPreflight(options: {
             entry.imageRecordId === imageRecord.id
               ? {
                   ...applyFrameTypeSuggestion(entry, placeFrameAssessment),
-                  visualAnalysis,
+                  visualAnalysis: { ...visualAnalysis, placeFrameAssessment },
                   updatedAt: new Date().toISOString(),
                 }
               : entry
@@ -633,7 +649,7 @@ async function runImportedBatchPreflight(options: {
     });
   }
 
-  if (assessedRecordIds.size > 0) {
+  if (!detailOnly && assessedRecordIds.size > 0) {
     commitTraining((current) => ({
       ...current,
       matchResults: current.matchResults.filter(
@@ -645,7 +661,7 @@ async function runImportedBatchPreflight(options: {
     }));
   }
 
-  if (batchId) {
+  if (!detailOnly && batchId) {
     setAutoRunBatchId(batchId);
   }
 }
@@ -713,6 +729,7 @@ function App() {
     failed: number;
     running: boolean;
   } | null>(null);
+  const [detailReviewProgress, setDetailReviewProgress] = useState<{ completed: number; total: number; failed: number; running: boolean } | null>(null);
   const [selectedPlaceByVisionGroupId, setSelectedPlaceByVisionGroupId] = useState<Record<string, string>>({});
   const [excludedImageIdsByVisionGroupId, setExcludedImageIdsByVisionGroupId] = useState<Record<string, string[]>>({});
   const [reviewBatchByVisionGroupId, setReviewBatchByVisionGroupId] = useState<Record<string, string[]>>({});
@@ -1486,7 +1503,10 @@ function App() {
 
     const entrySuggestionCategories = entry?.analysisSuggestions?.categories ?? [];
     const matchesSuggestionFilter =
-      suggestionFilter === "all" || entrySuggestionCategories.includes(suggestionFilter);
+      suggestionFilter === "all" ||
+      (suggestionFilter === "verified-detail"
+        ? isVerifiedDetail(imageRecord)
+        : entrySuggestionCategories.includes(suggestionFilter));
 
     const matchesBatchFilter = !activeBatchFilterId || imageRecord?.importBatchId === activeBatchFilterId;
     const matchesCuration = !importVisit || matchesCurationFilters({ entry, imageRecord }, curationFilters);
@@ -1501,6 +1521,31 @@ function App() {
       matchesCuration
     );
   });
+
+  const pendingDetailCandidates = filteredImages.filter(({ entry, imageRecord }) =>
+    Boolean(imageRecord?.thumbnailUrl) &&
+    (entry?.analysisSuggestions?.categories.includes("detail-image") ?? false) &&
+    !isExternalRecord(imageRecord) &&
+    !isPlaceDetailRecord(imageRecord) &&
+    imageRecord?.placeFrameAssessment?.detailReviewVersion !== DETAIL_REVIEW_VERSION
+  );
+
+  async function handleVerifyDetailCandidates() {
+    if (!importVisit || detailReviewProgress?.running || batchVisionProgress?.running) return;
+    const ids = pendingDetailCandidates.slice(0, DETAIL_REVIEW_BATCH_SIZE)
+      .flatMap(({ imageRecord }) => imageRecord ? [imageRecord.id] : []);
+    if (!ids.length) return;
+    await runImportedBatchPreflight({
+      visit: importVisit,
+      recordIds: ids,
+      detailOnly: true,
+      provider: visionProvider,
+      commitVisit: commitImportVisit,
+      commitTraining: () => undefined,
+      setProgress: setDetailReviewProgress,
+      setAutoRunBatchId: () => undefined,
+    });
+  }
 
   const placeImageCounts = useMemo(
     () => countImagesByPlace(galleryItems, curationFilters.showHidden),
@@ -3736,6 +3781,23 @@ function App() {
                   <button type="button" className={gallerySortMode === "date" ? "active" : ""} aria-pressed={gallerySortMode === "date"} onClick={() => setGallerySortMode("date")}>Chronological order</button>
                   <button type="button" className={gallerySortMode === "place" ? "active" : ""} aria-pressed={gallerySortMode === "place"} onClick={() => setGallerySortMode("place")}>Group by place</button>
                 </div>
+              </div>
+            ) : null}
+            {importVisit && suggestionFilter === "detail-image" ? (
+              <div className="archive-gallery-order" data-testid="detail-review-controls">
+                <div>
+                  <span className="eyebrow">Visual detail review</span>
+                  <p className="result-count">{filteredImages.length} visible candidates · {pendingDetailCandidates.length} awaiting visual analysis</p>
+                  <p className="result-count">Checks the actual motif independently of the assigned place. Verified details are available in the AI category filter.</p>
+                  {detailReviewProgress ? (
+                    <p className="result-count" role="status">
+                      {detailReviewProgress.running ? "Analyzing" : "Finished"} {detailReviewProgress.completed}/{detailReviewProgress.total} · {detailReviewProgress.failed} failed
+                    </p>
+                  ) : null}
+                </div>
+                <button type="button" className="secondary-action" disabled={pendingDetailCandidates.length === 0 || detailReviewProgress?.running || batchVisionProgress?.running} onClick={() => void handleVerifyDetailCandidates()}>
+                  {detailReviewProgress?.running ? "Checking details…" : `Verify next ${Math.min(DETAIL_REVIEW_BATCH_SIZE, pendingDetailCandidates.length)} detail candidates`}
+                </button>
               </div>
             ) : null}
             <section className="gallery-grid">
