@@ -14,6 +14,8 @@ import {
 
 const app = express();
 const port = Number(process.env.VISION_SERVER_PORT ?? 8787);
+const VISION_MODEL = process.env.BLOMZIP_VISION_MODEL?.trim() || "gpt-6.1-terra";
+const placeMatchEngineVersion = `${PLACE_MATCH_ENGINE_VERSION}:${VISION_MODEL}`;
 
 app.use(cors());
 app.use(express.json({ limit: "40mb" }));
@@ -25,7 +27,7 @@ const client = new OpenAI({
 });
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, placeMatchEngineVersion: PLACE_MATCH_ENGINE_VERSION });
+  res.json({ ok: true, placeMatchEngineVersion, visionModel: VISION_MODEL });
 });
 
 app.post("/api/vision/analyze", async (req, res) => {
@@ -54,7 +56,7 @@ app.post("/api/vision/analyze", async (req, res) => {
     }
 
     const response = await client.responses.create({
-      model: "gpt-5-mini",
+      model: VISION_MODEL,
       input: [
         {
           role: "user",
@@ -104,7 +106,7 @@ app.post("/api/vision/analyze", async (req, res) => {
           ],
         },
       ],
-      reasoning: { effort: "minimal" },
+      reasoning: { effort: "low" },
       text: {
         format: {
           type: "json_schema",
@@ -303,7 +305,7 @@ app.post("/api/vision/compare-map", async (req, res) => {
     }
 
     const response = await client.responses.create({
-      model: "gpt-5-mini",
+      model: VISION_MODEL,
       input: [{
         role: "user",
         content: [
@@ -376,7 +378,7 @@ app.post("/api/vision/place-signature", async (req, res) => {
     }
 
     const response = await client.responses.create({
-      model: "gpt-5-mini",
+      model: VISION_MODEL,
       input: [
         {
           role: "user",
@@ -523,7 +525,7 @@ app.post("/api/vision/match-place", async (req, res) => {
     ];
 
     const response = await client.responses.create({
-      model: "gpt-5-mini",
+      model: VISION_MODEL,
       input: [{ role: "user", content }],
       reasoning: { effort: "low" },
       max_output_tokens: 1600,
@@ -586,7 +588,7 @@ app.post("/api/vision/match-place", async (req, res) => {
       console.warn("Place-match dropped features outside the signature:", dropped);
     }
 
-    res.json({ outputText: JSON.stringify(result), engineVersion: PLACE_MATCH_ENGINE_VERSION, usage: response.usage });
+    res.json({ outputText: JSON.stringify(result), engineVersion: placeMatchEngineVersion, usage: response.usage });
   } catch (error) {
     console.error(error);
     res.status(500).json({
@@ -597,7 +599,7 @@ app.post("/api/vision/match-place", async (req, res) => {
 
 app.listen(port, () => {
   console.log(
-    `Blomzip vision proxy running on http://localhost:${port} (place-match engine ${PLACE_MATCH_ENGINE_VERSION})`
+    `Blomzip vision proxy running on http://localhost:${port} (place-match engine ${placeMatchEngineVersion})`
   );
 });
   
