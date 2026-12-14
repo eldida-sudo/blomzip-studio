@@ -3265,15 +3265,27 @@ function App() {
               </section>
             ) : null}
 
-            <nav className="studio-workflow" aria-label="Studio workflow" data-testid="studio-workflow">
-              <span>1. Import ZIPs</span>
-              <span aria-hidden="true">→</span>
-              <span>2. AI analyzes and matches new photos</span>
-              <span aria-hidden="true">→</span>
-              <span>3. Confirm places in Sorting Queue</span>
-              <span aria-hidden="true">→</span>
-              <span>4. Curate Story suggestions</span>
-            </nav>
+            <section className="studio-workflow" aria-label="Studio workflow" data-testid="studio-workflow">
+              <p className="eyebrow studio-workflow-label">The studio workflow</p>
+              <ol className="studio-workflow-steps">
+                <li>
+                  <span className="studio-workflow-number" aria-hidden="true">01</span>
+                  <div><strong>Import ZIPs</strong><small>Add photographs to the archive.</small></div>
+                </li>
+                <li>
+                  <span className="studio-workflow-number" aria-hidden="true">02</span>
+                  <div><strong>AI analysis</strong><small>Analyze and match new photos.</small></div>
+                </li>
+                <li>
+                  <span className="studio-workflow-number" aria-hidden="true">03</span>
+                  <div><strong>Confirm places</strong><small>Review the Sorting Queue.</small></div>
+                </li>
+                <li>
+                  <span className="studio-workflow-number" aria-hidden="true">04</span>
+                  <div><strong>Curate Story</strong><small>Review and refine suggestions.</small></div>
+                </li>
+              </ol>
+            </section>
 
             <LivingMapPanel
               selectedPlaceId={archivePlaceFilter}
