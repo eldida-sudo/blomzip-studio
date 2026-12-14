@@ -86,6 +86,7 @@ declare global {
 type ViewFilter = "all" | "favorites" | "hero";
 
 type SuggestionFilter = "all" | EntrySuggestionCategory;
+type GallerySortMode = "date" | "place";
 
 type BatchImportFeedback = BatchImportOutcome;
 
@@ -128,7 +129,7 @@ type PrimaryArchiveAction =
 type TimelineRow =
   | {
       type: "header";
-      dateKey: string;
+      groupKey: string;
       label: string;
     }
   | {
@@ -438,6 +439,7 @@ function App() {
   const [images, setImages] = useState<ImageItem[]>(initialImages);
   const [search, setSearch] = useState("");
   const [collectionFilter, setCollectionFilter] = useState("All");
+  const [gallerySortMode, setGallerySortMode] = useState<GallerySortMode>("date");
   const [viewFilter, setViewFilter] = useState<ViewFilter>("all");
   const [suggestionFilter, setSuggestionFilter] = useState<SuggestionFilter>("all");
   const [archivePlaceFilter, setArchivePlaceFilter] = useState<string | null>(null);
@@ -1163,9 +1165,67 @@ function App() {
   }, [batchOverview.length]);
 
   const timelineItems = useMemo(() => {
-    let lastDateKey: string | null = null;
+    const compareByDate = (left: (typeof filteredImages)[number], right: (typeof filteredImages)[number]) => {
+      const leftTime = parseCaptureDate(left.imageRecord?.captureDate)?.getTime() ?? Number.POSITIVE_INFINITY;
+      const rightTime = parseCaptureDate(right.imageRecord?.captureDate)?.getTime() ?? Number.POSITIVE_INFINITY;
 
-    return filteredImages.flatMap((item): TimelineRow[] => {
+      return leftTime - rightTime || left.index - right.index;
+    };
+
+    if (gallerySortMode === "place") {
+      const places = listCanonicalPlaces();
+      const placeOrder = new Map(places.map((place, index) => [place.id, index]));
+      const getPlaceGroup = (item: (typeof filteredImages)[number]) => {
+        const placeId = item.imageRecord?.placeId;
+
+        if (!placeId) {
+          return { key: "place:unassigned", label: "Unassigned place", order: places.length + 1 };
+        }
+
+        const place = getPlaceById(placeId);
+        const label = place?.displayName ?? "Unknown place";
+
+        return {
+          key: `place:${placeId}`,
+          label,
+          order: placeOrder.get(placeId) ?? places.length,
+        };
+      };
+
+      const sortedByPlace = [...filteredImages].sort((left, right) => {
+        const leftPlace = getPlaceGroup(left);
+        const rightPlace = getPlaceGroup(right);
+
+        return (
+          leftPlace.order - rightPlace.order ||
+          leftPlace.label.localeCompare(rightPlace.label) ||
+          leftPlace.key.localeCompare(rightPlace.key) ||
+          compareByDate(left, right)
+        );
+      });
+      let lastPlaceKey: string | null = null;
+
+      return sortedByPlace.flatMap((item): TimelineRow[] => {
+        const placeGroup = getPlaceGroup(item);
+        const row: TimelineRow[] = [{ type: "card", item }];
+
+        if (placeGroup.key !== lastPlaceKey) {
+          lastPlaceKey = placeGroup.key;
+          row.unshift({
+            type: "header",
+            groupKey: placeGroup.key,
+            label: placeGroup.label,
+          });
+        }
+
+        return row;
+      });
+    }
+
+    let lastDateKey: string | null = null;
+    const sortedByDate = [...filteredImages].sort(compareByDate);
+
+    return sortedByDate.flatMap((item): TimelineRow[] => {
       const dateKey = getDateKeyFromCaptureDate(item.imageRecord?.captureDate);
       const row: TimelineRow[] = [{ type: "card", item }];
 
@@ -1173,14 +1233,14 @@ function App() {
         lastDateKey = dateKey;
         row.unshift({
           type: "header",
-          dateKey,
+          groupKey: `date:${dateKey}`,
           label: getDateHeaderLabel(dateKey),
         });
       }
 
       return row;
     });
-  }, [filteredImages]);
+  }, [filteredImages, gallerySortMode]);
 
   const reviewedEntryCount = importVisit?.entries.filter((entry) => entry.reviewed).length ?? 0;
   const storySelectedEntryCount = importVisit?.entries.filter((entry) => entry.storySelected).length ?? 0;
@@ -2818,6 +2878,17 @@ function App() {
               </select>
 
               <select
+                value={gallerySortMode}
+                onChange={(event) => setGallerySortMode(event.target.value as GallerySortMode)}
+                aria-label="Gallery sort order"
+                data-testid="gallery-sort-order"
+                disabled={!importVisit}
+              >
+                <option value="date">Chronological order</option>
+                <option value="place">Group by place</option>
+              </select>
+
+              <select
                 value={suggestionFilter}
                 onChange={(event) => setSuggestionFilter(event.target.value as SuggestionFilter)}
                 aria-label="AI suggestion category filter"
@@ -2903,7 +2974,7 @@ function App() {
               {timelineItems.map((timelineItem, timelineIndex) => {
                 if (timelineItem.type === "header") {
                   return (
-                    <div key={`header-${timelineItem.dateKey}-${timelineIndex}`} className="timeline-date-header" role="heading" aria-level={3}>
+                    <div key={`header-${timelineItem.groupKey}-${timelineIndex}`} className="timeline-date-header" role="heading" aria-level={3}>
                       <span>{timelineItem.label}</span>
                     </div>
                   );
