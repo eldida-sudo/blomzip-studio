@@ -185,6 +185,13 @@ export function mergeImportedVisit(
 
     if (matchedCanonical) {
       crossBatchDuplicateCount += 1;
+      // A metadata-only archive backup preserves IDs and curator decisions
+      // but does not contain image bytes. Reattach the imported thumbnail
+      // when the exact original content hash matches a record without one.
+      if (!matchedCanonical.thumbnailUrl && incRecord.thumbnailUrl) {
+        matchedCanonical.thumbnailUrl = incRecord.thumbnailUrl;
+      }
+
       const occurrences: ImageOccurrence[] = matchedCanonical.additionalOccurrences
         ? [...matchedCanonical.additionalOccurrences]
         : [];
