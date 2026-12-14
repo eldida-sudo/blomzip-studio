@@ -514,7 +514,7 @@ function appThumbnailDebug(event: string, details: Record<string, unknown>) {
   console.debug("[blomzip-app-thumbnails]", event, details);
 }
 
-const PLACE_MATCH_PROMPT_VERSION = 6;
+const PLACE_MATCH_PROMPT_VERSION = 7;
 
 async function runImportedBatchPreflight(options: {
   visit: Visit;
@@ -531,6 +531,7 @@ async function runImportedBatchPreflight(options: {
   const targets = (visit.imageRecords ?? []).filter(
     (record) =>
       (targetRecordIds ? targetRecordIds.has(record.id) : record.importBatchId === batchId) &&
+      Boolean(record.thumbnailUrl) &&
       isPlaceMatchEligible(record) &&
       record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
   );
@@ -2572,6 +2573,7 @@ function App() {
     const hasUntriagedPhotos = (importVisit.imageRecords ?? []).some(
       (record) =>
         record.importBatchId === latestBatch.id &&
+        Boolean(record.thumbnailUrl) &&
         isPlaceMatchEligible(record) &&
         record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
     );
@@ -2598,6 +2600,7 @@ function App() {
     const hasPreflightedMatchCandidates = (importVisit.imageRecords ?? []).some(
       (record) =>
         record.importBatchId === latestBatch.id &&
+        Boolean(record.thumbnailUrl) &&
         isPlaceMatchEligible(record) &&
         record.placeFrameAssessment?.matchPromptVersion === PLACE_MATCH_PROMPT_VERSION
     );
@@ -2610,6 +2613,7 @@ function App() {
       .filter(
         (record) =>
           record.importBatchId !== latestBatch.id &&
+          Boolean(record.thumbnailUrl) &&
           isPlaceMatchEligible(record) &&
           record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
       )
