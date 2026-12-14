@@ -762,9 +762,8 @@ export function PlaceTrainingPanel({
         added to the archive. Use {MIN_PLACE_ANCHORS}–{MAX_PLACE_ANCHORS}.
       </p>
       <p className="result-count" data-testid="place-anchor-backup-note">
-        Anchor images are stored in this browser only and are not part of the normal archive backup. For full recovery
-        keep both: the archive backup (anchor details, assignments and history) and the anchor-image backup (the image
-        files). Importing only adds missing images; existing images are never overwritten.
+        The combined archive backup includes the saved visual anchor images for every place. You can also export
+        all anchor images separately here. Importing adds only missing images; existing images are never overwritten.
       </p>
       <div className="place-training-actions" data-testid="place-anchor-backup-controls">
         <button
@@ -774,7 +773,7 @@ export function PlaceTrainingPanel({
           disabled={isBusy}
           onClick={() => void handleExportAnchorImages()}
         >
-          Export anchor images
+          Export all anchor images
         </button>
         <label className={`secondary-action${isBusy ? " is-disabled" : ""}`}>
           Import anchor images
