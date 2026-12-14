@@ -9,7 +9,7 @@ import type {
   VisualEvidenceSignalId,
 } from "../models/blomzip";
 
-export const VISION_ANALYSIS_VERSION = 4;
+export const VISION_ANALYSIS_VERSION = 5;
 
 const VISUAL_EVIDENCE_SIGNAL_IDS: ReadonlySet<VisualEvidenceSignalId> = new Set([
   "human-activity",
