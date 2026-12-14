@@ -4108,3 +4108,43 @@ button.active {
   font-size: 1.2rem;
   color: #55604f;
 }
+
+.archive-gallery-order {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #e2d8c8;
+  border-radius: 12px;
+  background: #f7f4ec;
+}
+
+.archive-gallery-order .eyebrow {
+  margin: 0;
+  color: #53684f;
+}
+
+.archive-back-to-top {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 15px;
+  border: 1px solid #526b4e;
+  border-radius: 999px;
+  background: #273d29;
+  color: #f7f4ec;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(36, 49, 38, 0.22);
+}
+
+.archive-back-to-top:hover,
+.archive-back-to-top:focus-visible {
+  background: #405c3f;
+}
