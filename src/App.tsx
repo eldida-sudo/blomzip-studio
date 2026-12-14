@@ -3132,6 +3132,12 @@ function App() {
                   <span>Total photographs</span>
                   <strong>{archiveStats.totalPhotographs}</strong>
                 </div>
+                {importVisit ? (
+                  <div>
+                    <span>Photographs with previews</span>
+                    <strong>{(importVisit.imageRecords ?? []).filter((record) => Boolean(record.thumbnailUrl)).length}/{archiveStats.totalPhotographs}</strong>
+                  </div>
+                ) : null}
                 <div>
                   <span>Import batches</span>
                   <strong>{archiveStats.importBatchCount}</strong>
