@@ -17,6 +17,7 @@ import type {
   EntrySuggestionCategory,
   ImageRecord,
   PlaceTrainingState,
+  PlaceFrameAssessment,
   Visit,
 } from "./models/blomzip";
 import {
@@ -356,6 +357,39 @@ function formatPercent(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
 
+function applyFrameTypeSuggestion(entry: Entry, assessment: PlaceFrameAssessment): Entry {
+  if (
+    assessment.confidence < 0.8 ||
+    !["close-up", "courtyard-overview", "multiple-places", "focused-place"].includes(assessment.frameType)
+  ) {
+    return entry;
+  }
+
+  const existing = entry.analysisSuggestions;
+  const categories = new Set(existing?.categories ?? []);
+
+  if (assessment.frameType === "close-up") {
+    categories.add("detail-image");
+    categories.delete("overview-image");
+  } else {
+    categories.delete("detail-image");
+  }
+
+  return {
+    ...entry,
+    analysisSuggestions: {
+      engine: existing?.engine ?? "future-vision-engine",
+      generatedAt: new Date().toISOString(),
+      confidence: existing?.confidence ?? assessment.confidence,
+      categories: [...categories],
+      ...(existing?.possibleDuplicateEntryIds
+        ? { possibleDuplicateEntryIds: existing.possibleDuplicateEntryIds }
+        : {}),
+      ...(existing?.recommendations ? { recommendations: existing.recommendations } : {}),
+    },
+  };
+}
+
 function getDateKeyFromCaptureDate(captureDate?: string): string {
   const parsed = parseCaptureDate(captureDate);
   if (!parsed) {
@@ -574,7 +608,7 @@ async function runImportedBatchPreflight(options: {
           entries: currentVisit.entries.map((entry) =>
             entry.imageRecordId === imageRecord.id
               ? {
-                  ...entry,
+                  ...applyFrameTypeSuggestion(entry, placeFrameAssessment),
                   visualAnalysis,
                   updatedAt: new Date().toISOString(),
                 }
