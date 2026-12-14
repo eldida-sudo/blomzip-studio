@@ -187,8 +187,23 @@ export function selectReevaluationCandidates(
   state: PlaceTrainingState,
   limit: number = MAX_REEVALUATION_CANDIDATES_PER_RUN
 ): ImageRecord[] {
-  return (visit?.imageRecords ?? [])
-    .filter((record) => isReevaluationEligible(placeId, state, record))
+  const eligible = (visit?.imageRecords ?? [])
+    .filter((record) => isReevaluationEligible(placeId, state, record));
+  const resultsByRecordId = new Map(
+    state.matchResults.filter((result) => result.placeId === placeId && result.status === "pending" && !result.review)
+      .map((result) => [result.imageRecordId, result])
+  );
+  const newestVersion = Math.max(0, ...eligible.map((record) => resultsByRecordId.get(record.id)?.analysisVersion ?? 0));
+  const older = eligible.filter((record) => (resultsByRecordId.get(record.id)?.analysisVersion ?? 0) < newestVersion);
+  // Exhaust older model results before spending calls on candidates already
+  // re-evaluated by the newer model; within one version, revisit oldest results first.
+  return (older.length > 0 ? older : eligible)
+    .sort((left, right) => {
+      const a = resultsByRecordId.get(left.id);
+      const b = resultsByRecordId.get(right.id);
+      return (a?.analysisVersion ?? 0) - (b?.analysisVersion ?? 0) ||
+        (a?.matchedAt ?? "").localeCompare(b?.matchedAt ?? "");
+    })
     .slice(0, limit);
 }
 
