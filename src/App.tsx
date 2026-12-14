@@ -654,7 +654,29 @@ function App() {
   const [images, setImages] = useState<ImageItem[]>(initialImages);
   const [search, setSearch] = useState("");
   const [collectionFilter, setCollectionFilter] = useState("All");
-  const [gallerySortMode, setGallerySortMode] = useState<GallerySortMode>("date");
+  const [gallerySortMode, setGallerySortMode] = useState<GallerySortMode>(() => {
+    try {
+      return window.localStorage.getItem("blomzip-gallery-sort") === "place" ? "place" : "date";
+    } catch {
+      return "date";
+    }
+  });
+  const [showBackToTop, setShowBackToTop] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("blomzip-gallery-sort", gallerySortMode);
+    } catch {
+      // Sorting still works when storage is unavailable.
+    }
+  }, [gallerySortMode]);
+
+  useEffect(() => {
+    const update = () => setShowBackToTop(window.scrollY > 400);
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    return () => window.removeEventListener("scroll", update);
+  }, []);
   const [viewFilter, setViewFilter] = useState<ViewFilter>("all");
   const [suggestionFilter, setSuggestionFilter] = useState<SuggestionFilter>("all");
   const [archivePlaceFilter, setArchivePlaceFilter] = useState<string | null>(null);
@@ -3689,6 +3711,15 @@ function App() {
               </div>
             ) : null}
 
+            {importVisit ? (
+              <div className="archive-gallery-order">
+                <span className="eyebrow">Gallery order</span>
+                <div className="filter-row filter-row-compact" aria-label="Gallery view order">
+                  <button type="button" className={gallerySortMode === "date" ? "active" : ""} aria-pressed={gallerySortMode === "date"} onClick={() => setGallerySortMode("date")}>Chronological order</button>
+                  <button type="button" className={gallerySortMode === "place" ? "active" : ""} aria-pressed={gallerySortMode === "place"} onClick={() => setGallerySortMode("place")}>Group by place</button>
+                </div>
+              </div>
+            ) : null}
             <section className="gallery-grid">
               {timelineItems.map((timelineItem, timelineIndex) => {
                 if (timelineItem.type === "header") {
@@ -3705,6 +3736,17 @@ function App() {
           </div>
         )}
       </section>
+
+      {!isEntryReviewMode && showBackToTop ? (
+        <button
+          type="button"
+          className="archive-back-to-top"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          aria-label="Back to top"
+        >
+          <span aria-hidden="true">↑</span> Back to top
+        </button>
+      ) : null}
 
       {imagePreviewLightbox}
 
