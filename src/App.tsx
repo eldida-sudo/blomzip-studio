@@ -1174,7 +1174,7 @@ function App() {
 
     if (gallerySortMode === "place") {
       const places = listCanonicalPlaces();
-      const placeOrder = new Map(places.map((place, index) => [place.id, index]));
+      const placeOrder = new Map<string, number>(places.map((place, index): [string, number] => [place.id, index]));
       const getPlaceGroup = (item: (typeof filteredImages)[number]) => {
         const placeId = item.imageRecord?.placeId;
 
