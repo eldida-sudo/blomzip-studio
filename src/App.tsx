@@ -33,6 +33,8 @@ import {
   type ArchiveState,
   type SafetySnapshotSummary,
 } from "./utils/archivePersistence";
+import { createAnchorImageBackup, restoreAnchorImages, type AnchorImageBackupRecord } from "./utils/placeAnchorBackup";
+import { ANCHOR_IMAGES_RESTORED_EVENT } from "./utils/placeAnchorRecovery";
 import {
   clearRecordExternal,
   EXTERNAL_PLACE_LABEL,
@@ -135,7 +137,7 @@ type ReviewQueueMode = "story-first" | "needs-confirmation";
 
 type PendingRecovery =
   | { kind: "draft"; draft: DraftVisit }
-  | { kind: "archive"; state: ArchiveState; sourceLabel: string };
+  | { kind: "archive"; state: ArchiveState; sourceLabel: string; anchorImages?: AnchorImageBackupRecord[] };
 
 function formatRecoveryCounts(counts: ReturnType<typeof getArchiveStateCounts>): string {
   return `${counts.photographs} photographs, ${counts.entries} entries, ${counts.storySelected} Story selected, ${counts.drafts} drafts`;
@@ -704,6 +706,8 @@ function App() {
   const [pendingRecovery, setPendingRecovery] = useState<PendingRecovery | null>(null);
   const [recoveryMessage, setRecoveryMessage] = useState<{ tone: "error" | "info"; text: string } | null>(null);
   const [isRecovering, setIsRecovering] = useState(false);
+  const [isExportingBackup, setIsExportingBackup] = useState(false);
+  const [backupExportMessage, setBackupExportMessage] = useState<string | null>(null);
   const [safetySnapshots, setSafetySnapshots] = useState<SafetySnapshotSummary[]>([]);
   const [isSelectedTimelineOpen, setIsSelectedTimelineOpen] = useState(false);
   const [isStoryDiscoveryOpen, setIsStoryDiscoveryOpen] = useState(false);
@@ -1238,7 +1242,7 @@ function App() {
     }
 
     setRecoveryMessage(null);
-    setPendingRecovery({ kind: "archive", state: result.state, sourceLabel });
+    setPendingRecovery({ kind: "archive", state: result.state, sourceLabel, anchorImages: result.anchorImages });
   }
 
   async function handleBackupFileSelected(event: React.ChangeEvent<HTMLInputElement>) {
@@ -1333,7 +1337,22 @@ function App() {
     if (pendingRecovery.kind === "draft") {
       handleLoadDraft(pendingRecovery.draft);
     } else {
+      if (pendingRecovery.anchorImages?.length) {
+        try {
+          const restored = await restoreAnchorImages(pendingRecovery.anchorImages);
+          if (restored.errors > 0) {
+            setRecoveryMessage({ tone: "error", text: `${restored.errors} anchor images could not be saved. The working archive was not replaced; successfully imported anchor files are kept. You can retry.` });
+            setIsRecovering(false);
+            return;
+          }
+        } catch {
+          setRecoveryMessage({ tone: "error", text: "Anchor images could not be restored. The working archive was not replaced." });
+          setIsRecovering(false);
+          return;
+        }
+      }
       await applyRestoredArchiveState(pendingRecovery.state);
+      window.dispatchEvent(new Event(ANCHOR_IMAGES_RESTORED_EVENT));
     }
 
     setPendingRecovery(null);
@@ -2308,22 +2327,34 @@ function App() {
     });
   }
 
-  function handleExportArchiveBackup() {
-    if (!hasExportableArchive) {
-      return;
+  async function handleExportArchiveBackup() {
+    if (!hasExportableArchive || isExportingBackup) return;
+    setIsExportingBackup(true);
+    setBackupExportMessage(null);
+
+    try {
+      const backup = createArchiveStateSnapshot({ importVisit, draftWorkspace, placeTraining });
+      const anchorImageBackup = await createAnchorImageBackup();
+      const registeredIds = new Set(Object.values(backup.placeTraining.anchorsByPlaceId).flat().map((anchor) => anchor.id));
+      const includedIds = new Set(anchorImageBackup.images.map((image) => image.anchorId));
+      const missing = [...registeredIds].filter((id) => !includedIds.has(id)).length;
+      const combined = anchorImageBackup.images.length > 0 ? { ...backup, anchorImageBackup } : backup;
+      const backupBlob = new Blob([JSON.stringify(combined)], { type: "application/json" });
+      const backupUrl = URL.createObjectURL(backupBlob);
+      const backupLink = document.createElement("a");
+
+      backupLink.href = backupUrl;
+      backupLink.download = `blomzip-archive-backup-${backup.savedAt.slice(0, 10)}.json`;
+      document.body.appendChild(backupLink);
+      backupLink.click();
+      document.body.removeChild(backupLink);
+      URL.revokeObjectURL(backupUrl);
+      setBackupExportMessage(`Backup prepared: archive and ${registeredIds.size - missing}/${registeredIds.size} registered anchor images. ${missing ? `${missing} anchor files are missing from this browser. ` : ""}Keep the original photo ZIPs separately.`);
+    } catch (error) {
+      setBackupExportMessage(error instanceof Error ? `Backup could not be created: ${error.message}` : "Backup could not be created.");
+    } finally {
+      setIsExportingBackup(false);
     }
-
-    const backup = createArchiveStateSnapshot({ importVisit, draftWorkspace, placeTraining });
-    const backupBlob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
-    const backupUrl = URL.createObjectURL(backupBlob);
-    const backupLink = document.createElement("a");
-
-    backupLink.href = backupUrl;
-    backupLink.download = `blomzip-archive-backup-${backup.savedAt.slice(0, 10)}.json`;
-    document.body.appendChild(backupLink);
-    backupLink.click();
-    document.body.removeChild(backupLink);
-    URL.revokeObjectURL(backupUrl);
   }
 
   function getImageFilename(image: ImageItem, imageRecord?: Pick<ImageRecord, "filename"> | null) {
@@ -2776,9 +2807,10 @@ function App() {
                 <button type="button" className="secondary-action" onClick={handleSaveDraft} disabled={!importVisit}>
                   Save Draft
                 </button>
-                <button type="button" className="secondary-action" onClick={handleExportArchiveBackup} disabled={!hasExportableArchive}>
-                  Export archive backup
+                <button type="button" className="secondary-action" onClick={() => void handleExportArchiveBackup()} disabled={!hasExportableArchive || isExportingBackup}>
+                  {isExportingBackup ? "Preparing backup…" : "Export archive + all anchors"}
                 </button>
+                {backupExportMessage ? <p className="result-count" role="status">{backupExportMessage}</p> : null}
               </div>
             </section>
           </>
@@ -3039,9 +3071,10 @@ function App() {
                   Save Draft
                 </button>
 
-                <button type="button" className="secondary-action" onClick={handleExportArchiveBackup} disabled={!hasExportableArchive}>
-                  Export archive backup
+                <button type="button" className="secondary-action" onClick={() => void handleExportArchiveBackup()} disabled={!hasExportableArchive || isExportingBackup}>
+                  {isExportingBackup ? "Preparing backup…" : "Export archive + all anchors"}
                 </button>
+                {backupExportMessage ? <p className="result-count" role="status">{backupExportMessage}</p> : null}
 
                 {savedDrafts.length > 0 ? (
                   savedDrafts.map((draftVisit) => (
@@ -3098,7 +3131,7 @@ function App() {
                       : formatRecoveryCounts(getArchiveStateCounts(pendingRecovery.state))}
                   </p>
                   {pendingRecovery.kind === "archive" ? (
-                    <p>Backups contain metadata only. Previews appear for photographs whose thumbnails are still stored in this browser. Uploaded place-training images (visual anchors) are not included in backups and may need to be re-uploaded after restoring on another browser or device.</p>
+                    <p>{pendingRecovery.anchorImages?.length ? `This backup includes ${pendingRecovery.anchorImages.length} stored visual anchor images. Existing anchor files will not be overwritten.` : "This is a metadata-only backup; missing anchor images may need to be recovered or imported separately."} Archive previews appear for photos whose thumbnails are stored in this browser; keep the original photo ZIPs separately.</p>
                   ) : null}
                   <div className="recovery-confirm-actions">
                     <button type="button" className="secondary-action" onClick={() => void handleConfirmRecovery()} disabled={isRecovering}>
