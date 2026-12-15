@@ -2919,6 +2919,17 @@ function App() {
                   ))}
                 </select>
 
+                {importVisit ? (
+                  <div className="gallery-filter-count">
+                    <p className="result-count" role="status" data-testid="gallery-filter-count">
+                      {filteredImages.length} photographs match your gallery filters
+                    </p>
+                    <button type="button" className="secondary-action" onClick={() => document.getElementById("filtered-archive-gallery")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                      View matching photographs
+                    </button>
+                  </div>
+                ) : null}
+
                 <div className="filter-row filter-row-compact" aria-label="Image view filters">
                   <button type="button" className={viewFilter === "all" ? "active" : ""} onClick={() => setViewFilter("all")}>
                     All
@@ -3870,8 +3881,11 @@ function App() {
             ) : null}
 
             {importVisit ? (
-              <div className="archive-gallery-order">
-                <span className="eyebrow">Gallery order</span>
+              <div className="archive-gallery-order" id="filtered-archive-gallery">
+                <div>
+                  <span className="eyebrow">Filtered archive gallery</span>
+                  <p className="result-count" data-testid="gallery-photo-count">{filteredImages.length} photographs</p>
+                </div>
                 <div className="filter-row filter-row-compact" aria-label="Gallery view order">
                   <button type="button" className={gallerySortMode === "date" ? "active" : ""} aria-pressed={gallerySortMode === "date"} onClick={() => setGallerySortMode("date")}>Chronological order</button>
                   <button type="button" className={gallerySortMode === "place" ? "active" : ""} aria-pressed={gallerySortMode === "place"} onClick={() => setGallerySortMode("place")}>Group by place</button>
