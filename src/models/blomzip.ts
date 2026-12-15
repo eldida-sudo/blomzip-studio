@@ -93,6 +93,15 @@ export interface PlaceDetailClassification {
   classifiedAt: string;
 }
 
+/** Independent visual review: never used as geographic evidence or Story selection. */
+export interface DetailAssessment {
+  version: number;
+  classification: "detail" | "not-detail" | "uncertain";
+  confidence: number;
+  reason: string;
+  model: string;
+}
+
 export interface ImageRecord {
   id: string;
   importBatchId?: string;
@@ -110,6 +119,7 @@ export interface ImageRecord {
   timelineIndex?: number;
   thumbnailUrl?: string;
   placeFrameAssessment?: PlaceFrameAssessment;
+  detailAssessment?: DetailAssessment;
 
   // Exact content fingerprint and occurrence provenance
   contentHash?: string;

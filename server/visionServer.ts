@@ -15,6 +15,7 @@ import {
 const app = express();
 const port = Number(process.env.VISION_SERVER_PORT ?? 8787);
 const VISION_MODEL = process.env.BLOMZIP_VISION_MODEL?.trim() || "gpt-6.1-terra";
+const DETAIL_MODEL = process.env.BLOMZIP_DETAIL_MODEL?.trim() || "gpt-6-luna";
 const placeMatchEngineVersion = `${PLACE_MATCH_ENGINE_VERSION}:${VISION_MODEL}`;
 
 app.use(cors());
@@ -28,6 +29,57 @@ const client = new OpenAI({
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true, placeMatchEngineVersion, visionModel: VISION_MODEL });
+});
+
+// Small, deliberately independent motif review. No place matching, Story or hero analysis.
+app.post("/api/vision/classify-detail", async (req, res) => {
+  try {
+    const { imageDataUrl } = req.body ?? {};
+    if (typeof imageDataUrl !== "string" || !imageDataUrl.startsWith("data:image/")) {
+      return res.status(400).json({ error: "An image data URL is required." });
+    }
+    const response = await client.responses.create({
+      model: DETAIL_MODEL,
+      input: [{
+        role: "user",
+        content: [
+          { type: "input_text", text: "Classify the photograph's actual visual focus, ignoring its location. A detail is a tight view of a flower, plant, leaf, insect, texture, or small garden object where that subject dominates. A whole flower bed, wide garden scene, building, or person in surroundings is not a detail, even when flowers appear. If the framing is ambiguous, choose uncertain. Do not infer location or identify species. Return a short reason and confidence from 0 to 1." },
+          { type: "input_image", image_url: imageDataUrl, detail: "low" },
+        ],
+      }],
+      reasoning: { effort: "low" },
+      max_output_tokens: 1000,
+      text: { format: {
+        type: "json_schema",
+        name: "blomzip_detail_review",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            classification: { type: "string", enum: ["detail", "not-detail", "uncertain"] },
+            confidence: { type: "number" },
+            reason: { type: "string" },
+          },
+          required: ["classification", "confidence", "reason"],
+          additionalProperties: false,
+        },
+      } },
+    });
+    if (response.status === "incomplete" || !response.output_text) {
+      return res.status(502).json({ error: "Detail review incomplete.", usage: response.usage });
+    }
+    res.json({
+      ...JSON.parse(response.output_text),
+      model: DETAIL_MODEL,
+      inputTokens: response.usage?.input_tokens ?? null,
+      outputTokens: response.usage?.output_tokens ?? null,
+    });
+  } catch (error) {
+    console.error("Detail review failed:", error);
+    res.status(error instanceof OpenAI.APIError && error.status === 429 ? 429 : 500).json({
+      error: error instanceof Error ? error.message : "Detail review failed.",
+    });
+  }
 });
 
 app.post("/api/vision/analyze", async (req, res) => {

@@ -520,10 +520,19 @@ function appThumbnailDebug(event: string, details: Record<string, unknown>) {
 const PLACE_MATCH_PROMPT_VERSION = 7;
 const DETAIL_REVIEW_VERSION = 1;
 const DETAIL_REVIEW_BATCH_SIZE = 10;
+type DetailReviewProgress = {
+  completed: number; total: number; failed: number; running: boolean;
+  confirmed?: number; removed?: number; uncertain?: number;
+  model?: string; inputTokens?: number; outputTokens?: number; stopped?: string;
+};
 
 function isVerifiedDetail(record: ImageRecord | undefined): boolean {
+  if (isPlaceDetailRecord(record)) return true;
+  if (record?.detailAssessment?.version === DETAIL_REVIEW_VERSION) {
+    return record.detailAssessment.classification === "detail" && record.detailAssessment.confidence >= 0.8;
+  }
   const assessment = record?.placeFrameAssessment;
-  return isPlaceDetailRecord(record) || Boolean(
+  return Boolean(
     assessment?.detailReviewVersion === DETAIL_REVIEW_VERSION &&
     assessment.frameType === "close-up" && assessment.confidence >= 0.8
   );
@@ -733,7 +742,7 @@ function App() {
     failed: number;
     running: boolean;
   } | null>(null);
-  const [detailReviewProgress, setDetailReviewProgress] = useState<{ completed: number; total: number; failed: number; running: boolean } | null>(null);
+  const [detailReviewProgress, setDetailReviewProgress] = useState<DetailReviewProgress | null>(null);
   const [selectedPlaceByVisionGroupId, setSelectedPlaceByVisionGroupId] = useState<Record<string, string>>({});
   const [excludedImageIdsByVisionGroupId, setExcludedImageIdsByVisionGroupId] = useState<Record<string, string[]>>({});
   const [reviewBatchByVisionGroupId, setReviewBatchByVisionGroupId] = useState<Record<string, string[]>>({});
@@ -1546,6 +1555,7 @@ function App() {
     (entry?.analysisSuggestions?.categories.includes("detail-image") ?? false) &&
     !isExternalRecord(imageRecord) &&
     !isPlaceDetailRecord(imageRecord) &&
+    imageRecord?.detailAssessment?.version !== DETAIL_REVIEW_VERSION &&
     imageRecord?.placeFrameAssessment?.detailReviewVersion !== DETAIL_REVIEW_VERSION
   );
 
@@ -1554,6 +1564,58 @@ function App() {
     const ids = pendingDetailCandidates.slice(0, DETAIL_REVIEW_BATCH_SIZE)
       .flatMap(({ imageRecord }) => imageRecord ? [imageRecord.id] : []);
     if (!ids.length) return;
+    // The real proxy uses a dedicated, cheaper analysis; fixture providers retain their existing path.
+    if (visionProvider.classifyDetail) {
+      const targets = (importVisit.imageRecords ?? []).filter((record) => ids.includes(record.id));
+      const progress: DetailReviewProgress = {
+        completed: 0, total: targets.length, failed: 0, running: true,
+        confirmed: 0, removed: 0, uncertain: 0, inputTokens: 0, outputTokens: 0,
+      };
+      setDetailReviewProgress({ ...progress });
+      for (const record of targets) {
+        try {
+          const result = await visionProvider.classifyDetail({
+            imageRecordId: record.id, filename: record.filename,
+            imageUrl: createThumbnailUrlForRecord(record),
+          });
+          const { inputTokens, outputTokens, ...assessment } = result;
+          progress.model = result.model;
+          progress.inputTokens = (progress.inputTokens ?? 0) + (inputTokens ?? 0);
+          progress.outputTokens = (progress.outputTokens ?? 0) + (outputTokens ?? 0);
+          const confirmed = result.classification === "detail" && result.confidence >= 0.8;
+          const removed = result.classification === "not-detail" && result.confidence >= 0.8;
+          if (confirmed) progress.confirmed = (progress.confirmed ?? 0) + 1;
+          else if (removed) progress.removed = (progress.removed ?? 0) + 1;
+          else progress.uncertain = (progress.uncertain ?? 0) + 1;
+          commitImportVisit((current) => {
+            if (!current) return current;
+            const existing = current.imageRecords?.find((image) => image.id === record.id);
+            if (!existing || isPlaceDetailRecord(existing) || isExternalRecord(existing)) return current;
+            return {
+              ...current,
+              imageRecords: (current.imageRecords ?? []).map((image) =>
+                image.id === record.id ? { ...image, detailAssessment: { ...assessment, version: DETAIL_REVIEW_VERSION } } : image),
+              entries: current.entries.map((entry) =>
+                entry.imageRecordId === record.id && removed && entry.analysisSuggestions
+                  ? { ...entry, analysisSuggestions: { ...entry.analysisSuggestions,
+                      categories: entry.analysisSuggestions.categories.filter((category) => category !== "detail-image") },
+                      updatedAt: new Date().toISOString() }
+                  : entry),
+            };
+          });
+        } catch (error) {
+          progress.failed += 1;
+          console.error("Detail review failed:", error);
+          const message = error instanceof Error ? error.message : String(error);
+          // Stop on billing/rate-limit or a missing model/endpoint rather than retrying the whole batch.
+          if (/429|404|no credits|insufficient.quota/i.test(message)) progress.stopped = message;
+        }
+        progress.completed += 1;
+        setDetailReviewProgress({ ...progress, running: !progress.stopped && progress.completed < progress.total });
+        if (progress.stopped) break;
+      }
+      return;
+    }
     await runImportedBatchPreflight({
       visit: importVisit,
       recordIds: ids,
@@ -3821,10 +3883,12 @@ function App() {
                 <div>
                   <span className="eyebrow">Visual detail review</span>
                   <p className="result-count">{filteredImages.length} visible candidates · {pendingDetailCandidates.length} awaiting visual analysis</p>
-                  <p className="result-count">Checks the actual motif independently of the assigned place. Verified details are available in the AI category filter.</p>
+                  <p className="result-count">Checks only the actual motif, using a smaller AI model. Place assignments and Story choices stay unchanged. Verified details are in the AI category filter.</p>
                   {detailReviewProgress ? (
                     <p className="result-count" role="status">
-                      {detailReviewProgress.running ? "Analyzing" : "Finished"} {detailReviewProgress.completed}/{detailReviewProgress.total} · {detailReviewProgress.failed} failed
+                      {detailReviewProgress.running ? "Analyzing" : detailReviewProgress.stopped ? "Stopped" : "Finished"} {detailReviewProgress.completed}/{detailReviewProgress.total} · {detailReviewProgress.failed} failed
+                      {detailReviewProgress.model ? ` · ${detailReviewProgress.confirmed} details · ${detailReviewProgress.removed} not details · ${detailReviewProgress.uncertain} uncertain · ${detailReviewProgress.model} · ${detailReviewProgress.inputTokens} input / ${detailReviewProgress.outputTokens} output tokens` : ""}
+                      {detailReviewProgress.stopped ? ` · ${detailReviewProgress.stopped}` : ""}
                     </p>
                   ) : null}
                 </div>
