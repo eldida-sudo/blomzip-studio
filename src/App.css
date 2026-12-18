@@ -138,6 +138,7 @@ textarea {
 
 .archive-overview-card,
 .archive-batches-card,
+.archive-framing-card,
 .import-feedback-card,
 .ai-inbox-card {
   flex-direction: column;
@@ -147,6 +148,7 @@ textarea {
 
 .archive-overview-card h3,
 .archive-batches-card h3,
+.archive-framing-card h3,
 .ai-inbox-card h3 {
   margin: 0;
   font-size: 16px;

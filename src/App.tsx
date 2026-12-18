@@ -3021,7 +3021,7 @@ function App() {
             </section>
 
             {importVisit ? (
-              <section className="sidebar-card" data-testid="archive-framing-review">
+              <section className="sidebar-card archive-framing-card" data-testid="archive-framing-review">
                 <h3>Review archive photo types</h3>
                 <p className="result-count">
                   Saved analysis to apply: {archiveFramingPlan.reused.size} · Awaiting visual analysis: {archiveFramingPlan.needsAnalysis.length}
@@ -3035,7 +3035,6 @@ function App() {
                 >
                   Apply saved analysis ({archiveFramingPlan.reused.size})
                 </button>
-                {" "}
                 <button
                   type="button"
                   className="secondary-action"
