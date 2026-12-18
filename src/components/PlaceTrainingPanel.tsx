@@ -985,7 +985,7 @@ export function PlaceTrainingPanel({
           disabled={!readiness.ready || isMatching || isBusy || remainingCandidates === 0}
           onClick={() => void handleFindMatches()}
         >
-          Find more photos from this place
+          Find matches among unassigned photos
         </button>
 
         <button
