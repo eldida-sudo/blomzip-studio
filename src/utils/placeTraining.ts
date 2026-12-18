@@ -9,7 +9,7 @@ import type {
   Visit,
 } from "../models/blomzip";
 
-import { EXTERNAL_BLOCKED_MESSAGE, isExternalRecord, isPlaceMatchEligible } from "./externalClassification";
+import { EXTERNAL_BLOCKED_MESSAGE, isAutomaticPlaceMatchEligible, isExternalRecord, isPlaceMatchEligible } from "./externalClassification";
 import { isOverviewRecord, OVERVIEW_BLOCKED_MESSAGE } from "./courtyardOverview";
 import { isPlaceDetailRecord, PLACE_DETAIL_BLOCKED_MESSAGE } from "./placeDetail";
 
@@ -153,7 +153,7 @@ export function selectMatchCandidates(
   );
 
   return visit.imageRecords
-    .filter((record) => isPlaceMatchEligible(record) && hasRuntimeImageData(record) && !judged.has(record.id))
+    .filter((record) => isAutomaticPlaceMatchEligible(record) && hasRuntimeImageData(record) && !judged.has(record.id))
     .slice(0, limit);
 }
 
@@ -166,7 +166,7 @@ function isReevaluationEligible(
   state: PlaceTrainingState,
   record: ImageRecord
 ): boolean {
-  if (!isPlaceMatchEligible(record) || !hasRuntimeImageData(record)) {
+  if (!isAutomaticPlaceMatchEligible(record) || !hasRuntimeImageData(record)) {
     return false;
   }
 

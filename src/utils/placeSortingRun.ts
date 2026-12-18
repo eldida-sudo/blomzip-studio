@@ -149,6 +149,12 @@ export async function runSortingBatch(visit: Visit, deps: SortingRunDeps): Promi
         }
 
         candidateUrl ??= await deps.prepareCandidateImage(item.record);
+        if (!stillEligible(item.record.id)) {
+          done += 1;
+          deps.onProgress?.(done, total);
+          continue;
+        }
+
         summary.comparisonCalls += 1;
         const outcome = await provider.matchPlaceCandidate({
           placeId,

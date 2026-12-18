@@ -15,7 +15,7 @@ import {
   upsertMatchResult,
   type ReviewOutcome,
 } from "./placeTraining";
-import { EXTERNAL_BLOCKED_MESSAGE, isExternalRecord, isPlaceMatchEligible } from "./externalClassification";
+import { EXTERNAL_BLOCKED_MESSAGE, isCloseUpWithoutPlaceClues, isExternalRecord, isPlaceMatchEligible } from "./externalClassification";
 import { isOverviewRecord, OVERVIEW_BLOCKED_MESSAGE } from "./courtyardOverview";
 import { isPlaceDetailRecord, PLACE_DETAIL_BLOCKED_MESSAGE } from "./placeDetail";
 import { MIN_SAME_PLACE_FEATURES } from "./visionProvider";
@@ -193,7 +193,7 @@ export function planSortingRun(
       break;
     }
 
-    if (!hasRuntimeImageData(record) || hasUnsureDecision(state, record.id)) {
+    if (isCloseUpWithoutPlaceClues(record) || !hasRuntimeImageData(record) || hasUnsureDecision(state, record.id)) {
       continue;
     }
 
@@ -378,6 +378,7 @@ export interface SortingDiagnostics {
   /** Reason counts among unassigned photographs. They overlap; a photograph can have several reasons. */
   excludedOverview: number;
   excludedDetail: number;
+  skippedCloseUps: number;
   excludedExternal: number;
   excludedNotSure: number;
   /** Unassigned photographs with at least one exclusion reason, each counted once. */
@@ -407,6 +408,7 @@ export function buildSortingDiagnostics(
     unassigned: unassigned.length,
     excludedOverview: 0,
     excludedDetail: 0,
+    skippedCloseUps: 0,
     excludedExternal: 0,
     excludedNotSure: 0,
     excludedDistinct: 0,
@@ -431,6 +433,12 @@ export function buildSortingDiagnostics(
     diagnostics.excludedNotSure += flags[3] ? 1 : 0;
 
     if (flags.some(Boolean)) {
+      diagnostics.excludedDistinct += 1;
+      continue;
+    }
+
+    if (isCloseUpWithoutPlaceClues(record)) {
+      diagnostics.skippedCloseUps += 1;
       diagnostics.excludedDistinct += 1;
       continue;
     }

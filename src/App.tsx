@@ -39,6 +39,7 @@ import {
   clearRecordExternal,
   EXTERNAL_PLACE_LABEL,
   isExternalRecord,
+  isAutomaticPlaceMatchEligible,
   isPlaceMatchEligible,
   markRecordExternal,
 } from "./utils/externalClassification";
@@ -558,7 +559,7 @@ async function runImportedBatchPreflight(options: {
       (detailOnly
         ? !isExternalRecord(record) && !isPlaceDetailRecord(record) &&
           record.placeFrameAssessment?.detailReviewVersion !== DETAIL_REVIEW_VERSION
-        : isPlaceMatchEligible(record) &&
+        : isAutomaticPlaceMatchEligible(record) &&
           record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION)
   );
   let completed = 0;
@@ -2734,7 +2735,7 @@ function App() {
       (record) =>
         record.importBatchId === latestBatch.id &&
         Boolean(record.thumbnailUrl) &&
-        isPlaceMatchEligible(record) &&
+        isAutomaticPlaceMatchEligible(record) &&
         record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
     );
 
@@ -2761,7 +2762,7 @@ function App() {
       (record) =>
         record.importBatchId === latestBatch.id &&
         Boolean(record.thumbnailUrl) &&
-        isPlaceMatchEligible(record) &&
+        isAutomaticPlaceMatchEligible(record) &&
         record.placeFrameAssessment?.matchPromptVersion === PLACE_MATCH_PROMPT_VERSION
     );
 
@@ -2774,7 +2775,7 @@ function App() {
         (record) =>
           record.importBatchId !== latestBatch.id &&
           Boolean(record.thumbnailUrl) &&
-          isPlaceMatchEligible(record) &&
+          isAutomaticPlaceMatchEligible(record) &&
           record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
       )
       .map((record) => record.id);

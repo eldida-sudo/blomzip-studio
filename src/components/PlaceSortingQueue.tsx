@@ -81,7 +81,7 @@ function SortingDiagnosticsList({ diagnostics, testId }: { diagnostics: SortingD
       <li>{diagnostics.totalPhotos} photographs in archive, {diagnostics.assigned} assigned, {diagnostics.unassigned} unassigned</li>
       <li>
         Excluded among unassigned (reasons may overlap): {diagnostics.excludedOverview} Overview, {diagnostics.excludedDetail} Place Detail,{" "}
-        {diagnostics.excludedExternal} External / Inspiration, {diagnostics.excludedNotSure} Not sure — {diagnostics.excludedDistinct} photographs in total
+        {diagnostics.excludedExternal} External / Inspiration, {diagnostics.excludedNotSure} Not sure, {diagnostics.skippedCloseUps} close-ups without place clues — {diagnostics.excludedDistinct} photographs in total
       </li>
       <li>{diagnostics.candidates} candidate photographs after exclusions</li>
       <li>{diagnostics.candidatesWithoutImageData} candidates without usable image data</li>
@@ -610,6 +610,11 @@ export function PlaceSortingQueue({
       <p className="result-count" data-testid="sorting-summary" role="status">
         {queue.length} photos need a place decision · {eligiblePlaceIds.length} of {readinessRows.length} places have enough anchors
       </p>
+      {diagnostics.skippedCloseUps > 0 ? (
+        <p className="result-count">
+          Close-ups skipped in automatic matching: {diagnostics.skippedCloseUps}.
+        </p>
+      ) : null}
       <p className="sorting-queue-guidance">
         New ZIP photos are analyzed and matched automatically. Review the proposed primary place here; only approve when it matches
         the photo’s focus. Other visible places are context. Nothing is assigned until you confirm it.

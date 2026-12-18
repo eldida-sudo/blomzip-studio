@@ -15,10 +15,21 @@ export function isPlaceMatchEligible(
   return !record.placeId && !record.externalClassification && !record.overviewClassification && !record.placeDetailClassification;
 }
 
+/** Framing evidence must identify a close-up and leave no visible canonical place. */
+export function isCloseUpWithoutPlaceClues(record: Pick<ImageRecord, "placeFrameAssessment">): boolean {
+  const framing = record.placeFrameAssessment;
+  return framing?.frameType === "close-up" && framing.confidence >= 0.85 &&
+    !framing.primaryPlaceId && !framing.secondaryVisiblePlaceIds?.length;
+}
+
+export function isAutomaticPlaceMatchEligible(record: ImageRecord): boolean {
+  return isPlaceMatchEligible(record) && !isCloseUpWithoutPlaceClues(record);
+}
+
 /** Eligibility against the latest visit, for re-checking before a model request or when its result arrives. */
 export function isRecordEligibleNow(visit: Visit | null | undefined, imageRecordId: string): boolean {
   const record = visit?.imageRecords?.find((candidate) => candidate.id === imageRecordId);
-  return Boolean(record && isPlaceMatchEligible(record));
+  return Boolean(record && isAutomaticPlaceMatchEligible(record));
 }
 
 export type ExternalChangeResult = { ok: true; visit: Visit } | { ok: false; error: string };

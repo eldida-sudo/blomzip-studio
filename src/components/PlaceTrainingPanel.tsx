@@ -11,7 +11,7 @@ import type {
 import { blobToDataUrl, createAnalysisImage, imageUrlToBlob } from "../utils/analysisImage";
 import { createThumbnailUrlForRecord } from "../utils/createThumbnailUrls";
 import { resolvePlaceSignature } from "../utils/placeSignatureCache";
-import { isRecordEligibleNow } from "../utils/externalClassification";
+import { isCloseUpWithoutPlaceClues, isPlaceMatchEligible, isRecordEligibleNow } from "../utils/externalClassification";
 import { isPlaceDetailRecord } from "../utils/placeDetail";
 import { createAnchorImageBackup, importAnchorImageBackup } from "../utils/placeAnchorBackup";
 import { getAnchorImages, putAnchorImage, type StoredAnchorImage } from "../utils/placeAnchorStore";
@@ -155,6 +155,9 @@ export function PlaceTrainingPanel({
   const pendingMatches = listPendingMatches(visit, place.id, training);
   const nearbyMatches = listNearbyContextMatches(visit, place.id, training);
   const remainingCandidates = countRemainingCandidates(visit, place.id, training);
+  const skippedCloseUps = (visit?.imageRecords ?? []).filter((record) =>
+    isPlaceMatchEligible(record) && isCloseUpWithoutPlaceClues(record)
+  ).length;
   const reevaluationCandidateCount = countReevaluationCandidates(visit, place.id, training);
   const reevaluationComparisons = reevaluationSummary
     ? listReevaluationComparisons(visit, training, reevaluationSummary.resultIds)
@@ -1012,6 +1015,10 @@ export function PlaceTrainingPanel({
           {remainingCandidates > MAX_MATCH_CANDIDATES_PER_RUN ? ` — each search compares up to ${MAX_MATCH_CANDIDATES_PER_RUN}` : ""}.
         </p>
       )}
+
+      {skippedCloseUps > 0 ? (
+        <p className="result-count">Close-ups skipped in automatic matching: {skippedCloseUps}.</p>
+      ) : null}
 
       <p className="result-count" data-testid="reevaluation-candidate-count">
         {reevaluationCandidateCount} existing unreviewed {reevaluationCandidateCount === 1 ? "match" : "matches"} eligible
