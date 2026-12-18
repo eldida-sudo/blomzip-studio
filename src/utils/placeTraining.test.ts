@@ -178,6 +178,24 @@ describe("existing match re-evaluation", () => {
     expect(selectReevaluationCandidates(visitWith(records), "seating-area", state)).toHaveLength(5);
   });
 
+  it("re-evaluates the requested photo even when older results would fill the batch", () => {
+    const records = [...Array.from({ length: 5 }, (_, i) => record(`older-${i}`)), record("selected"), record("assigned", {
+      placeId: "raised-bed",
+    })];
+    const visit = visitWith(records);
+    const training = records.map((item) => match(item.id, {
+      classification: "NEARBY_CONTEXT",
+      analysisVersion: item.id === "selected" ? 2 : 1,
+    })).reduce(upsertMatchResult, createEmptyPlaceTrainingState());
+
+    expect(selectReevaluationCandidates(visit, "seating-area", training).map((item) => item.id))
+      .toEqual(records.slice(0, 5).map((item) => item.id));
+    expect(selectReevaluationCandidates(visit, "seating-area", training, 1, "selected").map((item) => item.id))
+      .toEqual(["selected"]);
+    expect(selectReevaluationCandidates(visit, "seating-area", training, 1, "assigned")).toEqual([]);
+    expect(selectReevaluationCandidates(visit, "raised-bed", training, 1, "selected")).toEqual([]);
+  });
+
   it("preserves the prior evaluation and reports whether classification changed", () => {
     const visit = visitWith([record("p1")]);
     const previous = match("p1", {

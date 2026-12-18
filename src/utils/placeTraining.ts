@@ -185,8 +185,14 @@ export function selectReevaluationCandidates(
   visit: Visit | null,
   placeId: string,
   state: PlaceTrainingState,
-  limit: number = MAX_REEVALUATION_CANDIDATES_PER_RUN
+  limit: number = MAX_REEVALUATION_CANDIDATES_PER_RUN,
+  imageRecordId?: string
 ): ImageRecord[] {
+  if (imageRecordId) {
+    const record = visit?.imageRecords?.find((candidate) => candidate.id === imageRecordId);
+    return record && isReevaluationEligible(placeId, state, record) ? [record] : [];
+  }
+
   const eligible = (visit?.imageRecords ?? [])
     .filter((record) => isReevaluationEligible(placeId, state, record));
   const resultsByRecordId = new Map(

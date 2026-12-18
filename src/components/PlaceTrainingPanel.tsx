@@ -504,7 +504,9 @@ export function PlaceTrainingPanel({
     }
   }
 
-  async function handleReevaluateMatches() {
+  async function handleReevaluateMatches(imageRecordId?: string) {
+    if (isBusy || isMatching) return;
+
     const matchFn = visionProvider.matchPlaceCandidate?.bind(visionProvider);
     const signatureFn = visionProvider.derivePlaceSignature?.bind(visionProvider);
 
@@ -522,10 +524,16 @@ export function PlaceTrainingPanel({
       visitRef.current,
       place.id,
       getTraining(),
-      MAX_REEVALUATION_CANDIDATES_PER_RUN
+      MAX_REEVALUATION_CANDIDATES_PER_RUN,
+      imageRecordId
     );
     if (candidates.length === 0) {
-      setMessage({ tone: "info", text: "There are no eligible existing matches to re-evaluate for this place." });
+      setMessage({
+        tone: "info",
+        text: imageRecordId
+          ? "This photograph is no longer eligible for re-evaluation."
+          : "There are no eligible existing matches to re-evaluate for this place.",
+      });
       return;
     }
 
@@ -1158,6 +1166,7 @@ export function PlaceTrainingPanel({
           {nearbyMatches.map((match) => {
             const record = recordsById.get(match.imageRecordId);
             const thumbnail = record ? createThumbnailUrlForRecord(record) : undefined;
+            const canReevaluate = selectReevaluationCandidates(visit, place.id, training, 1, match.imageRecordId).length > 0;
 
             return (
               <article key={match.id} className="place-match-item" data-testid={`place-nearby-${match.imageRecordId}`}>
@@ -1170,12 +1179,26 @@ export function PlaceTrainingPanel({
                   </PreviewThumbnailButton>
                 ) : null}
                 <div>
+                  {record ? <strong>{record.filename}</strong> : null}
                   <p>{match.reason}</p>
                   {match.previousEvaluations?.length ? (
                     <small className="place-match-previous">
                       Previous: {match.previousEvaluations[match.previousEvaluations.length - 1].classification} (
                       {percent(match.previousEvaluations[match.previousEvaluations.length - 1].score)})
                     </small>
+                  ) : null}
+                  {canReevaluate ? (
+                    <div className="place-anchor-actions">
+                      <button
+                        type="button"
+                        className="secondary-action"
+                        aria-label={`Re-evaluate ${record?.filename ?? "this photo"}`}
+                        disabled={!readiness.ready || isMatching || isBusy}
+                        onClick={() => void handleReevaluateMatches(match.imageRecordId)}
+                      >
+                        Re-evaluate this photo
+                      </button>
+                    </div>
                   ) : null}
                 </div>
               </article>
