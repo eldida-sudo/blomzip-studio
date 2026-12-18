@@ -17,6 +17,7 @@ import type {
   EntrySuggestionCategory,
   ImageRecord,
   PlaceTrainingState,
+  PlaceFrameAssessment,
   Visit,
 } from "./models/blomzip";
 import {
@@ -32,10 +33,13 @@ import {
   type ArchiveState,
   type SafetySnapshotSummary,
 } from "./utils/archivePersistence";
+import { createAnchorImageBackup, restoreAnchorImages, type AnchorImageBackupRecord } from "./utils/placeAnchorBackup";
+import { ANCHOR_IMAGES_RESTORED_EVENT } from "./utils/placeAnchorRecovery";
 import {
   clearRecordExternal,
   EXTERNAL_PLACE_LABEL,
   isExternalRecord,
+  isAutomaticPlaceMatchEligible,
   isPlaceMatchEligible,
   markRecordExternal,
 } from "./utils/externalClassification";
@@ -46,6 +50,8 @@ import {
   OVERVIEW_PLACE_LABEL,
   setOverviewVisiblePlaces,
 } from "./utils/courtyardOverview";
+import { applyPlaceFrameAssessment, DETAIL_IMAGE_LABEL, DETAIL_REVIEW_VERSION, isVisualDetail } from "./utils/placeFrameClassification";
+import { ARCHIVE_FRAMING_BATCH_SIZE, isArchiveFramingReviewCandidate, planArchiveFramingReview } from "./utils/archiveFramingReview";
 import { BulkPlaceAssignPanel } from "./components/BulkPlaceAssignPanel";
 import { PlaceDetailBulkPanel } from "./components/PlaceDetailBulkPanel";
 import {
@@ -125,7 +131,8 @@ declare global {
 
 type ViewFilter = "all" | "favorites" | "hero";
 
-type SuggestionFilter = "all" | EntrySuggestionCategory;
+type SuggestionFilter = "all" | "verified-detail" | EntrySuggestionCategory;
+type GallerySortMode = "date" | "place";
 
 type BatchImportFeedback = BatchImportOutcome;
 
@@ -133,7 +140,7 @@ type ReviewQueueMode = "story-first" | "needs-confirmation";
 
 type PendingRecovery =
   | { kind: "draft"; draft: DraftVisit }
-  | { kind: "archive"; state: ArchiveState; sourceLabel: string };
+  | { kind: "archive"; state: ArchiveState; sourceLabel: string; anchorImages?: AnchorImageBackupRecord[] };
 
 function formatRecoveryCounts(counts: ReturnType<typeof getArchiveStateCounts>): string {
   return `${counts.photographs} photographs, ${counts.entries} entries, ${counts.storySelected} Story selected, ${counts.drafts} drafts`;
@@ -168,7 +175,7 @@ type PrimaryArchiveAction =
 type TimelineRow =
   | {
       type: "header";
-      dateKey: string;
+      groupKey: string;
       label: string;
     }
   | {
@@ -188,7 +195,8 @@ const SUGGESTION_FILTER_OPTIONS: Array<{ value: SuggestionFilter; label: string 
   { value: "favorite-candidate", label: "Favorite candidates" },
   { value: "strong-change", label: "Strong change / comparison value" },
   { value: "overview-image", label: "Overview images" },
-  { value: "detail-image", label: "Detail images" },
+  { value: "detail-image", label: "Detail candidates" },
+  { value: "verified-detail", label: "Detail images" },
   { value: "by-place", label: "By place" },
   { value: "needs-review", label: "Needs review" },
   { value: "low-confidence", label: "Low confidence" },
@@ -355,6 +363,39 @@ function formatPercent(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
 
+function applyFrameTypeSuggestion(entry: Entry, assessment: PlaceFrameAssessment): Entry {
+  if (
+    assessment.confidence < 0.8 ||
+    !["close-up", "courtyard-overview", "multiple-places", "focused-place"].includes(assessment.frameType)
+  ) {
+    return entry;
+  }
+
+  const existing = entry.analysisSuggestions;
+  const categories = new Set(existing?.categories ?? []);
+
+  if (assessment.frameType === "close-up") {
+    categories.add("detail-image");
+    categories.delete("overview-image");
+  } else {
+    categories.delete("detail-image");
+  }
+
+  return {
+    ...entry,
+    analysisSuggestions: {
+      engine: existing?.engine ?? "future-vision-engine",
+      generatedAt: new Date().toISOString(),
+      confidence: existing?.confidence ?? assessment.confidence,
+      categories: [...categories],
+      ...(existing?.possibleDuplicateEntryIds
+        ? { possibleDuplicateEntryIds: existing.possibleDuplicateEntryIds }
+        : {}),
+      ...(existing?.recommendations ? { recommendations: existing.recommendations } : {}),
+    },
+  };
+}
+
 function getDateKeyFromCaptureDate(captureDate?: string): string {
   const parsed = parseCaptureDate(captureDate);
   if (!parsed) {
@@ -479,28 +520,55 @@ function appThumbnailDebug(event: string, details: Record<string, unknown>) {
   console.debug("[blomzip-app-thumbnails]", event, details);
 }
 
-const PLACE_MATCH_PROMPT_VERSION = 5;
+const PLACE_MATCH_PROMPT_VERSION = 7;
+const DETAIL_REVIEW_BATCH_SIZE = 10;
+type DetailReviewProgress = {
+  completed: number; total: number; failed: number; running: boolean;
+  confirmed?: number; removed?: number; uncertain?: number;
+  model?: string; inputTokens?: number; outputTokens?: number; stopped?: string;
+};
+
+interface FramingProgress {
+  completed: number;
+  total: number;
+  failed: number;
+  running: boolean;
+  stopped?: string;
+}
 
 async function runImportedBatchPreflight(options: {
   visit: Visit;
   batchId?: string;
   recordIds?: string[];
+  detailOnly?: boolean;
+  archiveReview?: boolean;
   provider: VisionProvider;
   commitVisit: (updater: Visit | null | ((current: Visit | null) => Visit | null)) => void;
   commitTraining: (updater: (current: PlaceTrainingState) => PlaceTrainingState) => void;
-  setProgress: (progress: { completed: number; total: number; failed: number; running: boolean } | null) => void;
+  setProgress: (progress: FramingProgress | null) => void;
   setAutoRunBatchId: (batchId: string) => void;
 }): Promise<void> {
-  const { visit, batchId, recordIds, provider, commitVisit, commitTraining, setProgress, setAutoRunBatchId } = options;
+  const {
+    visit, batchId, recordIds, detailOnly = false, archiveReview = false,
+    provider, commitVisit, commitTraining, setProgress, setAutoRunBatchId,
+  } = options;
   const targetRecordIds = recordIds ? new Set(recordIds) : null;
-  const targets = (visit.imageRecords ?? []).filter(
-    (record) =>
-      (targetRecordIds ? targetRecordIds.has(record.id) : record.importBatchId === batchId) &&
-      isPlaceMatchEligible(record) &&
-      record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
-  );
+  const targets = (visit.imageRecords ?? []).filter((record) => {
+    const inScope = targetRecordIds ? targetRecordIds.has(record.id) : record.importBatchId === batchId;
+    if (!inScope || !record.thumbnailUrl) return false;
+
+    if (archiveReview) return isArchiveFramingReviewCandidate(record) && !record.placeFrameAssessment;
+    if (detailOnly) {
+      return !isExternalRecord(record) && !isPlaceDetailRecord(record) &&
+        record.placeFrameAssessment?.detailReviewVersion !== DETAIL_REVIEW_VERSION;
+    }
+
+    return isAutomaticPlaceMatchEligible(record) &&
+      record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION;
+  });
   let completed = 0;
   let failed = 0;
+  let stopped: string | undefined;
   const assessedRecordIds = new Set<string>();
 
   setProgress({ completed, total: targets.length, failed, running: targets.length > 0 });
@@ -521,6 +589,7 @@ async function runImportedBatchPreflight(options: {
       const placeFrameAssessment = {
         ...rawPlaceFrameAssessment,
         matchPromptVersion: PLACE_MATCH_PROMPT_VERSION,
+        detailReviewVersion: DETAIL_REVIEW_VERSION,
       };
 
       assessedRecordIds.add(imageRecord.id);
@@ -532,60 +601,39 @@ async function runImportedBatchPreflight(options: {
         const currentRecord = currentVisit.imageRecords?.find((record) => record.id === imageRecord.id);
         if (
           !currentRecord ||
-          (targetRecordIds ? !targetRecordIds.has(currentRecord.id) : currentRecord.importBatchId !== batchId)
+          (targetRecordIds ? !targetRecordIds.has(currentRecord.id) : currentRecord.importBatchId !== batchId) ||
+          (archiveReview && (!isArchiveFramingReviewCandidate(currentRecord) || currentRecord.placeFrameAssessment))
         ) {
           return currentVisit;
         }
 
-        const visiblePlaceCount = new Set([
-          ...(placeFrameAssessment.primaryPlaceId ? [placeFrameAssessment.primaryPlaceId] : []),
-          ...placeFrameAssessment.secondaryVisiblePlaceIds,
-        ]).size;
-        const broadMultiZoneFrame =
-          visiblePlaceCount >= 4 &&
-          (placeFrameAssessment.frameType === "multiple-places" ||
-            placeFrameAssessment.frameType === "focused-place") &&
-          placeFrameAssessment.confidence >= 0.85;
-        const autoMarkOverview =
-          ((placeFrameAssessment.frameType === "courtyard-overview" &&
-            placeFrameAssessment.confidence >= 0.8) ||
-            broadMultiZoneFrame) &&
-          isPlaceMatchEligible(currentRecord);
-
+        const analyzedAt = new Date().toISOString();
         const nextVisit: Visit = {
           ...currentVisit,
           imageRecords: (currentVisit.imageRecords ?? []).map((record) =>
             record.id === imageRecord.id
-              ? {
-                  ...record,
-                  placeFrameAssessment,
-                  ...(autoMarkOverview
-                    ? {
-                        overviewClassification: {
-                          classifiedAt: new Date().toISOString(),
-                          source: "ai" as const,
-                        },
-                      }
-                    : {}),
-                }
+              ? applyPlaceFrameAssessment(record, placeFrameAssessment, analyzedAt, !detailOnly)
               : record
           ),
-          entries: currentVisit.entries.map((entry) =>
+          entries: archiveReview ? currentVisit.entries : currentVisit.entries.map((entry) =>
             entry.imageRecordId === imageRecord.id
               ? {
-                  ...entry,
-                  visualAnalysis,
-                  updatedAt: new Date().toISOString(),
+                  ...applyFrameTypeSuggestion(entry, placeFrameAssessment),
+                  visualAnalysis: { ...visualAnalysis, placeFrameAssessment },
+                  updatedAt: analyzedAt,
                 }
               : entry
           ),
         };
 
-        return applyStoryRecommendations(nextVisit);
+        return archiveReview ? nextVisit : applyStoryRecommendations(nextVisit);
       });
     } catch (error) {
       failed += 1;
-      console.error(`ZIP place-frame preflight failed for ${imageRecord.filename}`, error);
+      console.error(`Photo framing review failed for ${imageRecord.filename}`, error);
+      if (archiveReview && error instanceof Error && /429|no credits|insufficient.quota|credit.balance/i.test(error.message)) {
+        stopped = error.message;
+      }
     }
 
     completed += 1;
@@ -593,11 +641,13 @@ async function runImportedBatchPreflight(options: {
       completed,
       total: targets.length,
       failed,
-      running: completed < targets.length,
+      running: !stopped && completed < targets.length,
+      stopped,
     });
+    if (stopped) break;
   }
 
-  if (assessedRecordIds.size > 0) {
+  if (!archiveReview && !detailOnly && assessedRecordIds.size > 0) {
     commitTraining((current) => ({
       ...current,
       matchResults: current.matchResults.filter(
@@ -609,7 +659,7 @@ async function runImportedBatchPreflight(options: {
     }));
   }
 
-  if (batchId) {
+  if (!archiveReview && !detailOnly && batchId) {
     setAutoRunBatchId(batchId);
   }
 }
@@ -618,6 +668,29 @@ function App() {
   const [images, setImages] = useState<ImageItem[]>(initialImages);
   const [search, setSearch] = useState("");
   const [collectionFilter, setCollectionFilter] = useState("All");
+  const [gallerySortMode, setGallerySortMode] = useState<GallerySortMode>(() => {
+    try {
+      return window.localStorage.getItem("blomzip-gallery-sort") === "place" ? "place" : "date";
+    } catch {
+      return "date";
+    }
+  });
+  const [showBackToTop, setShowBackToTop] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("blomzip-gallery-sort", gallerySortMode);
+    } catch {
+      // Sorting still works when storage is unavailable.
+    }
+  }, [gallerySortMode]);
+
+  useEffect(() => {
+    const update = () => setShowBackToTop(window.scrollY > 400);
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    return () => window.removeEventListener("scroll", update);
+  }, []);
   const [viewFilter, setViewFilter] = useState<ViewFilter>("all");
   const [suggestionFilter, setSuggestionFilter] = useState<SuggestionFilter>("all");
   const [archivePlaceFilter, setArchivePlaceFilter] = useState<string | null>(null);
@@ -629,6 +702,8 @@ function App() {
   const [pendingRecovery, setPendingRecovery] = useState<PendingRecovery | null>(null);
   const [recoveryMessage, setRecoveryMessage] = useState<{ tone: "error" | "info"; text: string } | null>(null);
   const [isRecovering, setIsRecovering] = useState(false);
+  const [isExportingBackup, setIsExportingBackup] = useState(false);
+  const [backupExportMessage, setBackupExportMessage] = useState<string | null>(null);
   const [safetySnapshots, setSafetySnapshots] = useState<SafetySnapshotSummary[]>([]);
   const [isSelectedTimelineOpen, setIsSelectedTimelineOpen] = useState(false);
   const [isStoryDiscoveryOpen, setIsStoryDiscoveryOpen] = useState(false);
@@ -648,12 +723,13 @@ function App() {
   const [activeVisionGroupId, setActiveVisionGroupId] = useState<string | null>(null);
   const [overviewObservationEngine] = useState<ObservationEngine>(() => new MockObservationEngine());
   const [visionProvider] = useState(() => createVisionProvider());
-  const [batchVisionProgress, setBatchVisionProgress] = useState<{
-    completed: number;
-    total: number;
-    failed: number;
-    running: boolean;
-  } | null>(null);
+  const [batchVisionProgress, setBatchVisionProgress] = useState<FramingProgress | null>(null);
+  const [archiveFramingProgress, setArchiveFramingProgress] = useState<FramingProgress | null>(null);
+  const [reusedArchiveFramingCount, setReusedArchiveFramingCount] = useState<number | null>(null);
+  const archiveFramingPlan = useMemo(() =>
+    planArchiveFramingReview(importVisit, new Date().toISOString()), [importVisit]
+  );
+  const [detailReviewProgress, setDetailReviewProgress] = useState<DetailReviewProgress | null>(null);
   const [selectedPlaceByVisionGroupId, setSelectedPlaceByVisionGroupId] = useState<Record<string, string>>({});
   const [excludedImageIdsByVisionGroupId, setExcludedImageIdsByVisionGroupId] = useState<Record<string, string[]>>({});
   const [reviewBatchByVisionGroupId, setReviewBatchByVisionGroupId] = useState<Record<string, string[]>>({});
@@ -666,7 +742,6 @@ function App() {
   const selectedTimelineRef = useRef<HTMLElement | null>(null);
   const managedThumbnailObjectUrlsRef = useRef<Set<string>>(new Set());
   const latestImportVisitRef = useRef<Visit | null>(null);
-  const placeFramePreflightBatchIdsRef = useRef<Set<string>>(new Set());
   const [placeTraining, setPlaceTraining] = useState<PlaceTrainingState>(() => createEmptyPlaceTrainingState());
   const latestPlaceTrainingRef = useRef<PlaceTrainingState>(placeTraining);
   const savedDrafts = draftWorkspace.drafts;
@@ -881,21 +956,27 @@ function App() {
       }
 
       const analysis = updatedEntry.visualAnalysis;
+      const previous = currentVisit.entries.find((entry) => entry.id === updatedEntry.id);
+      const newFraming = analysis !== previous?.visualAnalysis ? analysis?.placeFrameAssessment : undefined;
+      const framing = newFraming && {
+        ...newFraming,
+        matchPromptVersion: PLACE_MATCH_PROMPT_VERSION,
+        detailReviewVersion: DETAIL_REVIEW_VERSION,
+      };
       return {
         ...currentVisit,
-        status: currentVisit.status === "Finalized" ? currentVisit.status : "Review in progress",
-        imageRecords: analysis
-          ? (currentVisit.imageRecords ?? []).map((record) => {
-              if (record.id !== updatedEntry.imageRecordId) return record;
-              const { placeFrameAssessment: _previousAssessment, ...recordWithoutPreviousAssessment } = record;
-              return analysis.placeFrameAssessment
-                ? { ...recordWithoutPreviousAssessment, placeFrameAssessment: analysis.placeFrameAssessment }
-                : recordWithoutPreviousAssessment;
-            })
+        status: currentVisit.status === "Finalized" ? "Finalized" : "Review in progress",
+        imageRecords: framing
+          ? (currentVisit.imageRecords ?? []).map((record) =>
+              record.id === updatedEntry.imageRecordId
+                ? applyPlaceFrameAssessment(record, framing, updatedEntry.updatedAt)
+                : record
+            )
           : currentVisit.imageRecords,
-        entries: currentVisit.entries.map((entry) =>
-          entry.id === updatedEntry.id ? updatedEntry : entry
-        ),
+        entries: currentVisit.entries.map((entry) => {
+          if (entry.id !== updatedEntry.id) return entry;
+          return framing ? applyFrameTypeSuggestion(updatedEntry, framing) : updatedEntry;
+        }),
       };
     });
   }
@@ -1162,7 +1243,7 @@ function App() {
     }
 
     setRecoveryMessage(null);
-    setPendingRecovery({ kind: "archive", state: result.state, sourceLabel });
+    setPendingRecovery({ kind: "archive", state: result.state, sourceLabel, anchorImages: result.anchorImages });
   }
 
   async function handleBackupFileSelected(event: React.ChangeEvent<HTMLInputElement>) {
@@ -1257,7 +1338,22 @@ function App() {
     if (pendingRecovery.kind === "draft") {
       handleLoadDraft(pendingRecovery.draft);
     } else {
+      if (pendingRecovery.anchorImages?.length) {
+        try {
+          const restored = await restoreAnchorImages(pendingRecovery.anchorImages);
+          if (restored.errors > 0) {
+            setRecoveryMessage({ tone: "error", text: `${restored.errors} anchor images could not be saved. The working archive was not replaced; successfully imported anchor files are kept. You can retry.` });
+            setIsRecovering(false);
+            return;
+          }
+        } catch {
+          setRecoveryMessage({ tone: "error", text: "Anchor images could not be restored. The working archive was not replaced." });
+          setIsRecovering(false);
+          return;
+        }
+      }
       await applyRestoredArchiveState(pendingRecovery.state);
+      window.dispatchEvent(new Event(ANCHOR_IMAGES_RESTORED_EVENT));
     }
 
     setPendingRecovery(null);
@@ -1427,7 +1523,10 @@ function App() {
 
     const entrySuggestionCategories = entry?.analysisSuggestions?.categories ?? [];
     const matchesSuggestionFilter =
-      suggestionFilter === "all" || entrySuggestionCategories.includes(suggestionFilter);
+      suggestionFilter === "all" ||
+      (suggestionFilter === "verified-detail"
+        ? isPlaceDetailRecord(imageRecord) || isVisualDetail(imageRecord)
+        : entrySuggestionCategories.includes(suggestionFilter));
 
     const matchesBatchFilter = !activeBatchFilterId || imageRecord?.importBatchId === activeBatchFilterId;
     const matchesCuration = !importVisit || matchesCurationFilters({ entry, imageRecord }, curationFilters);
@@ -1442,6 +1541,84 @@ function App() {
       matchesCuration
     );
   });
+
+  const pendingDetailCandidates = filteredImages.filter(({ entry, imageRecord }) =>
+    Boolean(imageRecord?.thumbnailUrl) &&
+    (entry?.analysisSuggestions?.categories.includes("detail-image") ?? false) &&
+    !isExternalRecord(imageRecord) &&
+    !isPlaceDetailRecord(imageRecord) &&
+    imageRecord?.detailAssessment?.version !== DETAIL_REVIEW_VERSION &&
+    imageRecord?.placeFrameAssessment?.detailReviewVersion !== DETAIL_REVIEW_VERSION
+  );
+
+  async function handleVerifyDetailCandidates() {
+    if (!importVisit || detailReviewProgress?.running || batchVisionProgress?.running) return;
+    const ids = pendingDetailCandidates.slice(0, DETAIL_REVIEW_BATCH_SIZE)
+      .flatMap(({ imageRecord }) => imageRecord ? [imageRecord.id] : []);
+    if (!ids.length) return;
+    // The real proxy uses a dedicated, cheaper analysis; fixture providers retain their existing path.
+    if (visionProvider.classifyDetail) {
+      const targets = (importVisit.imageRecords ?? []).filter((record) => ids.includes(record.id));
+      const progress: DetailReviewProgress = {
+        completed: 0, total: targets.length, failed: 0, running: true,
+        confirmed: 0, removed: 0, uncertain: 0, inputTokens: 0, outputTokens: 0,
+      };
+      setDetailReviewProgress({ ...progress });
+      for (const record of targets) {
+        try {
+          const result = await visionProvider.classifyDetail({
+            imageRecordId: record.id, filename: record.filename,
+            imageUrl: createThumbnailUrlForRecord(record),
+          });
+          const { inputTokens, outputTokens, ...assessment } = result;
+          progress.model = result.model;
+          progress.inputTokens = (progress.inputTokens ?? 0) + (inputTokens ?? 0);
+          progress.outputTokens = (progress.outputTokens ?? 0) + (outputTokens ?? 0);
+          const confirmed = result.classification === "detail" && result.confidence >= 0.8;
+          const removed = result.classification === "not-detail" && result.confidence >= 0.8;
+          if (confirmed) progress.confirmed = (progress.confirmed ?? 0) + 1;
+          else if (removed) progress.removed = (progress.removed ?? 0) + 1;
+          else progress.uncertain = (progress.uncertain ?? 0) + 1;
+          commitImportVisit((current) => {
+            if (!current) return current;
+            const existing = current.imageRecords?.find((image) => image.id === record.id);
+            if (!existing || isPlaceDetailRecord(existing) || isExternalRecord(existing)) return current;
+            return {
+              ...current,
+              imageRecords: (current.imageRecords ?? []).map((image) =>
+                image.id === record.id ? { ...image, detailAssessment: { ...assessment, version: DETAIL_REVIEW_VERSION } } : image),
+              entries: current.entries.map((entry) =>
+                entry.imageRecordId === record.id && removed && entry.analysisSuggestions
+                  ? { ...entry, analysisSuggestions: { ...entry.analysisSuggestions,
+                      categories: entry.analysisSuggestions.categories.filter((category) => category !== "detail-image") },
+                      updatedAt: new Date().toISOString() }
+                  : entry),
+            };
+          });
+        } catch (error) {
+          progress.failed += 1;
+          console.error("Detail review failed:", error);
+          const message = error instanceof Error ? error.message : String(error);
+          // Stop on billing/rate-limit or a missing model/endpoint rather than retrying the whole batch.
+          if (/429|404|no credits|insufficient.quota/i.test(message)) progress.stopped = message;
+        }
+        progress.completed += 1;
+        setDetailReviewProgress({ ...progress, running: !progress.stopped && progress.completed < progress.total });
+        if (progress.stopped) break;
+      }
+      return;
+    }
+    await runImportedBatchPreflight({
+      visit: importVisit,
+      recordIds: ids,
+      detailOnly: true,
+      provider: visionProvider,
+      commitVisit: commitImportVisit,
+      commitTraining: () => undefined,
+      setProgress: setDetailReviewProgress,
+      setAutoRunBatchId: () => undefined,
+    });
+  }
 
   const placeImageCounts = useMemo(
     () => countImagesByPlace(galleryItems, curationFilters.showHidden),
@@ -1557,9 +1734,67 @@ function App() {
   }, [batchOverview.length]);
 
   const timelineItems = useMemo(() => {
-    let lastDateKey: string | null = null;
+    const compareByDate = (left: (typeof filteredImages)[number], right: (typeof filteredImages)[number]) => {
+      const leftTime = parseCaptureDate(left.imageRecord?.captureDate)?.getTime() ?? Number.POSITIVE_INFINITY;
+      const rightTime = parseCaptureDate(right.imageRecord?.captureDate)?.getTime() ?? Number.POSITIVE_INFINITY;
 
-    return filteredImages.flatMap((item): TimelineRow[] => {
+      return leftTime - rightTime || left.index - right.index;
+    };
+
+    if (gallerySortMode === "place") {
+      const places = listCanonicalPlaces();
+      const placeOrder = new Map<string, number>(places.map((place, index): [string, number] => [place.id, index]));
+      const getPlaceGroup = (item: (typeof filteredImages)[number]) => {
+        const placeId = item.imageRecord?.placeId;
+
+        if (!placeId) {
+          return { key: "place:unassigned", label: "Unassigned place", order: places.length + 1 };
+        }
+
+        const place = getPlaceById(placeId);
+        const label = place?.displayName ?? "Unknown place";
+
+        return {
+          key: `place:${placeId}`,
+          label,
+          order: placeOrder.get(placeId) ?? places.length,
+        };
+      };
+
+      const sortedByPlace = [...filteredImages].sort((left, right) => {
+        const leftPlace = getPlaceGroup(left);
+        const rightPlace = getPlaceGroup(right);
+
+        return (
+          leftPlace.order - rightPlace.order ||
+          leftPlace.label.localeCompare(rightPlace.label) ||
+          leftPlace.key.localeCompare(rightPlace.key) ||
+          compareByDate(left, right)
+        );
+      });
+      let lastPlaceKey: string | null = null;
+
+      return sortedByPlace.flatMap((item): TimelineRow[] => {
+        const placeGroup = getPlaceGroup(item);
+        const row: TimelineRow[] = [{ type: "card", item }];
+
+        if (placeGroup.key !== lastPlaceKey) {
+          lastPlaceKey = placeGroup.key;
+          row.unshift({
+            type: "header",
+            groupKey: placeGroup.key,
+            label: placeGroup.label,
+          });
+        }
+
+        return row;
+      });
+    }
+
+    let lastDateKey: string | null = null;
+    const sortedByDate = [...filteredImages].sort(compareByDate);
+
+    return sortedByDate.flatMap((item): TimelineRow[] => {
       const dateKey = getDateKeyFromCaptureDate(item.imageRecord?.captureDate);
       const row: TimelineRow[] = [{ type: "card", item }];
 
@@ -1567,14 +1802,14 @@ function App() {
         lastDateKey = dateKey;
         row.unshift({
           type: "header",
-          dateKey,
+          groupKey: `date:${dateKey}`,
           label: getDateHeaderLabel(dateKey),
         });
       }
 
       return row;
     });
-  }, [filteredImages]);
+  }, [filteredImages, gallerySortMode]);
 
   const reviewedEntryCount = importVisit?.entries.filter((entry) => entry.reviewed).length ?? 0;
   const storySelectedEntryCount = importVisit?.entries.filter((entry) => entry.storySelected).length ?? 0;
@@ -1917,7 +2152,6 @@ function App() {
       return;
     }
 
-    let workingVisit = importVisit;
     let completed = 0;
     let failed = 0;
 
@@ -1930,28 +2164,33 @@ function App() {
         });
 
         const analyzedAt = new Date().toISOString();
-        workingVisit = {
-          ...workingVisit,
-          imageRecords: (workingVisit.imageRecords ?? []).map((record) => {
-            if (record.id !== imageRecord.id) return record;
-            const { placeFrameAssessment: _previousAssessment, ...recordWithoutPreviousAssessment } = record;
-            return visualAnalysis.placeFrameAssessment
-              ? { ...recordWithoutPreviousAssessment, placeFrameAssessment: visualAnalysis.placeFrameAssessment }
-              : recordWithoutPreviousAssessment;
-          }),
-          entries: workingVisit.entries.map((currentEntry) =>
-            currentEntry.id === entry.id
-              ? {
-                  ...currentEntry,
-                  visualAnalysis,
-                  updatedAt: analyzedAt,
-                }
-              : currentEntry
-          ),
+        const rawFraming = visualAnalysis.placeFrameAssessment;
+        const framing = rawFraming && {
+          ...rawFraming,
+          matchPromptVersion: PLACE_MATCH_PROMPT_VERSION,
+          detailReviewVersion: DETAIL_REVIEW_VERSION,
         };
+        commitImportVisit((currentVisit) => {
+          if (!currentVisit?.imageRecords?.some((record) => record.id === imageRecord.id)) return currentVisit;
 
-        workingVisit = applyStoryRecommendations(workingVisit);
-        commitImportVisit(workingVisit);
+          return applyStoryRecommendations({
+            ...currentVisit,
+            imageRecords: currentVisit.imageRecords.map((record) =>
+              record.id === imageRecord.id && framing
+                ? applyPlaceFrameAssessment(record, framing, analyzedAt)
+                : record
+            ),
+            entries: currentVisit.entries.map((currentEntry) =>
+              currentEntry.id === entry.id
+                ? {
+                    ...(framing ? applyFrameTypeSuggestion(currentEntry, framing) : currentEntry),
+                    visualAnalysis,
+                    updatedAt: analyzedAt,
+                  }
+                : currentEntry
+            ),
+          });
+        });
       } catch (error) {
         failed += 1;
         console.error(`Vision analysis failed for ${imageRecord.filename}`, error);
@@ -2146,22 +2385,34 @@ function App() {
     });
   }
 
-  function handleExportArchiveBackup() {
-    if (!hasExportableArchive) {
-      return;
+  async function handleExportArchiveBackup() {
+    if (!hasExportableArchive || isExportingBackup) return;
+    setIsExportingBackup(true);
+    setBackupExportMessage(null);
+
+    try {
+      const backup = createArchiveStateSnapshot({ importVisit, draftWorkspace, placeTraining });
+      const anchorImageBackup = await createAnchorImageBackup();
+      const registeredIds = new Set(Object.values(backup.placeTraining.anchorsByPlaceId).flat().map((anchor) => anchor.id));
+      const includedIds = new Set(anchorImageBackup.images.map((image) => image.anchorId));
+      const missing = [...registeredIds].filter((id) => !includedIds.has(id)).length;
+      const combined = anchorImageBackup.images.length > 0 ? { ...backup, anchorImageBackup } : backup;
+      const backupBlob = new Blob([JSON.stringify(combined)], { type: "application/json" });
+      const backupUrl = URL.createObjectURL(backupBlob);
+      const backupLink = document.createElement("a");
+
+      backupLink.href = backupUrl;
+      backupLink.download = `blomzip-archive-backup-${backup.savedAt.slice(0, 10)}.json`;
+      document.body.appendChild(backupLink);
+      backupLink.click();
+      document.body.removeChild(backupLink);
+      URL.revokeObjectURL(backupUrl);
+      setBackupExportMessage(`Backup prepared: archive and ${registeredIds.size - missing}/${registeredIds.size} registered anchor images. ${missing ? `${missing} anchor files are missing from this browser. ` : ""}Keep the original photo ZIPs separately.`);
+    } catch (error) {
+      setBackupExportMessage(error instanceof Error ? `Backup could not be created: ${error.message}` : "Backup could not be created.");
+    } finally {
+      setIsExportingBackup(false);
     }
-
-    const backup = createArchiveStateSnapshot({ importVisit, draftWorkspace, placeTraining });
-    const backupBlob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
-    const backupUrl = URL.createObjectURL(backupBlob);
-    const backupLink = document.createElement("a");
-
-    backupLink.href = backupUrl;
-    backupLink.download = `blomzip-archive-backup-${backup.savedAt.slice(0, 10)}.json`;
-    document.body.appendChild(backupLink);
-    backupLink.click();
-    document.body.removeChild(backupLink);
-    URL.revokeObjectURL(backupUrl);
   }
 
   function getImageFilename(image: ImageItem, imageRecord?: Pick<ImageRecord, "filename"> | null) {
@@ -2240,6 +2491,7 @@ function App() {
     const entry = importVisit?.entries[index];
     const imageRecord = entry ? imageRecordsById.get(entry.imageRecordId) : undefined;
     const reviewed = entry?.reviewed;
+    const visualDetail = isVisualDetail(imageRecord);
     const displayTitle = getImageFilename(image, imageRecord);
     const thumbnailSrc = resolveGalleryThumbnailSrc(image, imageRecord);
     const suggestionCategories = entry?.analysisSuggestions?.categories ?? [];
@@ -2346,8 +2598,8 @@ function App() {
                 </span>
               ) : null}
 
-              {(image.favorite || image.hero || entry?.storySelected || entry?.hidden || isExternalRecord(imageRecord) || isOverviewRecord(imageRecord) || isPlaceDetailRecord(imageRecord)) ? (
-                <div className="gallery-card-curation" data-testid={`gallery-curation-${entry?.id ?? image.id}`} aria-label="Curator selections">
+              {(image.favorite || image.hero || entry?.storySelected || entry?.hidden || isExternalRecord(imageRecord) || isOverviewRecord(imageRecord) || isPlaceDetailRecord(imageRecord) || visualDetail) ? (
+                <div className="gallery-card-curation" data-testid={`gallery-curation-${entry?.id ?? image.id}`} aria-label="Photo labels and curator selections">
                   {image.favorite ? <span className="gallery-card-curation-chip">Favorite</span> : null}
                   {image.hero ? <span className="gallery-card-curation-chip">Hero</span> : null}
                   {entry?.storySelected ? <span className="gallery-card-curation-chip">Story</span> : null}
@@ -2365,6 +2617,10 @@ function App() {
                   {isPlaceDetailRecord(imageRecord) ? (
                     <span className="gallery-card-curation-chip" data-testid={`gallery-place-detail-${entry?.id ?? image.id}`}>
                       {PLACE_DETAIL_LABEL}
+                    </span>
+                  ) : visualDetail ? (
+                    <span className="gallery-card-curation-chip" data-testid={`gallery-detail-image-${entry?.id ?? image.id}`}>
+                      {DETAIL_IMAGE_LABEL}
                     </span>
                   ) : null}
                 </div>
@@ -2442,7 +2698,6 @@ function App() {
       }
 
       if (incomingBatchId) {
-        placeFramePreflightBatchIdsRef.current.add(incomingBatchId);
         await runImportedBatchPreflight({
           visit: mergedVisit,
           batchId: incomingBatchId,
@@ -2465,81 +2720,39 @@ function App() {
     [overviewObservationEngine, visionProvider]
   );
 
-  useEffect(() => {
-    if (!isArchiveHydrated || !importVisit) {
-      return;
-    }
+  function handleReuseArchiveFraming() {
+    const visit = latestImportVisitRef.current;
+    if (!visit || archiveFramingProgress?.running) return;
 
-    const latestBatch = importVisit.importBatches?.[importVisit.importBatches.length - 1];
-    if (!latestBatch || placeFramePreflightBatchIdsRef.current.has(latestBatch.id)) {
-      return;
-    }
+    const { reused } = planArchiveFramingReview(visit, new Date().toISOString());
+    if (reused.size === 0) return;
 
-    const hasUntriagedPhotos = (importVisit.imageRecords ?? []).some(
-      (record) =>
-        record.importBatchId === latestBatch.id &&
-        isPlaceMatchEligible(record) &&
-        record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
-    );
+    commitImportVisit({
+      ...visit,
+      imageRecords: (visit.imageRecords ?? []).map((record) => reused.get(record.id) ?? record),
+    });
+    setReusedArchiveFramingCount(reused.size);
+  }
 
-    if (hasUntriagedPhotos) {
-      placeFramePreflightBatchIdsRef.current.add(latestBatch.id);
-      setSortingAutoRunBatchId(null);
-      void runImportedBatchPreflight({
-        visit: importVisit,
-        batchId: latestBatch.id,
-        provider: visionProvider,
-        commitVisit: commitImportVisit,
-        commitTraining: (updater) => {
-          const next = updater(latestPlaceTrainingRef.current);
-          latestPlaceTrainingRef.current = next;
-          setPlaceTraining(next);
-        },
-        setProgress: setBatchVisionProgress,
-        setAutoRunBatchId: setSortingAutoRunBatchId,
-      });
-      return;
-    }
+  async function handleAnalyzeArchiveFraming() {
+    const visit = latestImportVisitRef.current;
+    if (!visit || archiveFramingProgress?.running || batchVisionProgress?.running || detailReviewProgress?.running) return;
 
-    const hasPreflightedMatchCandidates = (importVisit.imageRecords ?? []).some(
-      (record) =>
-        record.importBatchId === latestBatch.id &&
-        isPlaceMatchEligible(record) &&
-        record.placeFrameAssessment?.matchPromptVersion === PLACE_MATCH_PROMPT_VERSION
-    );
+    const { needsAnalysis } = planArchiveFramingReview(visit, new Date().toISOString());
+    const recordIds = needsAnalysis.slice(0, ARCHIVE_FRAMING_BATCH_SIZE);
+    if (recordIds.length === 0) return;
 
-    if (hasPreflightedMatchCandidates) {
-      setSortingAutoRunBatchId(latestBatch.id);
-    }
-
-    const olderUntriagedRecordIds = (importVisit.imageRecords ?? [])
-      .filter(
-        (record) =>
-          record.importBatchId !== latestBatch.id &&
-          isPlaceMatchEligible(record) &&
-          record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
-      )
-      .map((record) => record.id);
-    const archiveRecheckKey = `archive-place-frame-v${PLACE_MATCH_PROMPT_VERSION}`;
-
-    if (olderUntriagedRecordIds.length > 0 && !placeFramePreflightBatchIdsRef.current.has(archiveRecheckKey)) {
-      placeFramePreflightBatchIdsRef.current.add(archiveRecheckKey);
-      setSortingAutoRunBatchId(null);
-      void runImportedBatchPreflight({
-        visit: importVisit,
-        recordIds: olderUntriagedRecordIds,
-        provider: visionProvider,
-        commitVisit: commitImportVisit,
-        commitTraining: (updater) => {
-          const next = updater(latestPlaceTrainingRef.current);
-          latestPlaceTrainingRef.current = next;
-          setPlaceTraining(next);
-        },
-        setProgress: setBatchVisionProgress,
-        setAutoRunBatchId: setSortingAutoRunBatchId,
-      });
-    }
-  }, [isArchiveHydrated, importVisit, visionProvider]);
+    await runImportedBatchPreflight({
+      visit,
+      recordIds,
+      archiveReview: true,
+      provider: visionProvider,
+      commitVisit: commitImportVisit,
+      commitTraining: commitPlaceTraining,
+      setProgress: setArchiveFramingProgress,
+      setAutoRunBatchId: setSortingAutoRunBatchId,
+    });
+  }
 
   const hasLegacyUnhashedRecords = useMemo(() => {
     return (importVisit?.imageRecords ?? []).some((record) => !record.contentHash);
@@ -2611,9 +2824,10 @@ function App() {
                 <button type="button" className="secondary-action" onClick={handleSaveDraft} disabled={!importVisit}>
                   Save Draft
                 </button>
-                <button type="button" className="secondary-action" onClick={handleExportArchiveBackup} disabled={!hasExportableArchive}>
-                  Export archive backup
+                <button type="button" className="secondary-action" onClick={() => void handleExportArchiveBackup()} disabled={!hasExportableArchive || isExportingBackup}>
+                  {isExportingBackup ? "Preparing backup…" : "Export archive + all anchors"}
                 </button>
+                {backupExportMessage ? <p className="result-count" role="status">{backupExportMessage}</p> : null}
               </div>
             </section>
           </>
@@ -2637,6 +2851,17 @@ function App() {
                 </select>
 
                 <select
+                  value={gallerySortMode}
+                  onChange={(event) => setGallerySortMode(event.target.value as GallerySortMode)}
+                  aria-label="Gallery sort order"
+                  data-testid="gallery-sort-order"
+                  disabled={!importVisit}
+                >
+                  <option value="date">Chronological order</option>
+                  <option value="place">Group by place</option>
+                </select>
+
+                <select
                   value={suggestionFilter}
                   onChange={(event) => setSuggestionFilter(event.target.value as SuggestionFilter)}
                   aria-label="AI suggestion category filter"
@@ -2648,6 +2873,17 @@ function App() {
                     </option>
                   ))}
                 </select>
+
+                {importVisit ? (
+                  <div className="gallery-filter-count">
+                    <p className="result-count" role="status" data-testid="gallery-filter-count">
+                      {filteredImages.length} photographs match your gallery filters
+                    </p>
+                    <button type="button" className="secondary-action" onClick={() => document.getElementById("filtered-archive-gallery")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                      View matching photographs
+                    </button>
+                  </div>
+                ) : null}
 
                 <div className="filter-row filter-row-compact" aria-label="Image view filters">
                   <button type="button" className={viewFilter === "all" ? "active" : ""} onClick={() => setViewFilter("all")}>
@@ -2784,6 +3020,43 @@ function App() {
               ) : null}
             </section>
 
+            {importVisit ? (
+              <section className="sidebar-card archive-framing-card" data-testid="archive-framing-review">
+                <h3>Review archive photo types</h3>
+                <p className="result-count">
+                  Saved analysis to apply: {archiveFramingPlan.reused.size} · Awaiting visual analysis: {archiveFramingPlan.needsAnalysis.length}
+                  {archiveFramingPlan.missingImages > 0 ? ` · ${archiveFramingPlan.missingImages} without available image data` : ""}.
+                </p>
+                <button
+                  type="button"
+                  className="secondary-action"
+                  disabled={archiveFramingPlan.reused.size === 0 || archiveFramingProgress?.running}
+                  onClick={handleReuseArchiveFraming}
+                >
+                  Apply saved analysis ({archiveFramingPlan.reused.size})
+                </button>
+                <button
+                  type="button"
+                  className="secondary-action"
+                  disabled={archiveFramingPlan.needsAnalysis.length === 0 || archiveFramingProgress?.running || batchVisionProgress?.running || detailReviewProgress?.running}
+                  onClick={() => void handleAnalyzeArchiveFraming()}
+                >
+                  Analyze next {Math.min(ARCHIVE_FRAMING_BATCH_SIZE, archiveFramingPlan.needsAnalysis.length)} archive photos
+                </button>
+                <p className="result-count">Saved analysis uses no credits. New analysis uses one request per photo for framing and applies photo types.</p>
+                {reusedArchiveFramingCount !== null ? (
+                  <p className="result-count" role="status">Applied saved analysis to {reusedArchiveFramingCount} {reusedArchiveFramingCount === 1 ? "photo" : "photos"}.</p>
+                ) : null}
+                {archiveFramingProgress ? (
+                  <p className="result-count" role="status">
+                    {archiveFramingProgress.running ? "Analyzing" : archiveFramingProgress.stopped ? "Stopped" : "Finished"}{" "}
+                    {archiveFramingProgress.completed}/{archiveFramingProgress.total} · {archiveFramingProgress.failed} failed
+                    {archiveFramingProgress.stopped ? ` · ${archiveFramingProgress.stopped}` : ""}.
+                  </p>
+                ) : null}
+              </section>
+            ) : null}
+
             {batchOverview.length > 0 ? (
               <section className="sidebar-card archive-batches-card" data-testid="sidebar-batches-section">
                 <div className="archive-batches-header">
@@ -2863,9 +3136,10 @@ function App() {
                   Save Draft
                 </button>
 
-                <button type="button" className="secondary-action" onClick={handleExportArchiveBackup} disabled={!hasExportableArchive}>
-                  Export archive backup
+                <button type="button" className="secondary-action" onClick={() => void handleExportArchiveBackup()} disabled={!hasExportableArchive || isExportingBackup}>
+                  {isExportingBackup ? "Preparing backup…" : "Export archive + all anchors"}
                 </button>
+                {backupExportMessage ? <p className="result-count" role="status">{backupExportMessage}</p> : null}
 
                 {savedDrafts.length > 0 ? (
                   savedDrafts.map((draftVisit) => (
@@ -2922,7 +3196,7 @@ function App() {
                       : formatRecoveryCounts(getArchiveStateCounts(pendingRecovery.state))}
                   </p>
                   {pendingRecovery.kind === "archive" ? (
-                    <p>Backups contain metadata only. Previews appear for photographs whose thumbnails are still stored in this browser. Uploaded place-training images (visual anchors) are not included in backups and may need to be re-uploaded after restoring on another browser or device.</p>
+                    <p>{pendingRecovery.anchorImages?.length ? `This backup includes ${pendingRecovery.anchorImages.length} stored visual anchor images. Existing anchor files will not be overwritten.` : "This is a metadata-only backup; missing anchor images may need to be recovered or imported separately."} Archive previews appear for photos whose thumbnails are stored in this browser; keep the original photo ZIPs separately.</p>
                   ) : null}
                   <div className="recovery-confirm-actions">
                     <button type="button" className="secondary-action" onClick={() => void handleConfirmRecovery()} disabled={isRecovering}>
@@ -3001,6 +3275,12 @@ function App() {
                   <span>Total photographs</span>
                   <strong>{archiveStats.totalPhotographs}</strong>
                 </div>
+                {importVisit ? (
+                  <div>
+                    <span>Photographs with previews</span>
+                    <strong>{(importVisit.imageRecords ?? []).filter((record) => Boolean(record.thumbnailUrl)).length}/{archiveStats.totalPhotographs}</strong>
+                  </div>
+                ) : null}
                 <div>
                   <span>Import batches</span>
                   <strong>{archiveStats.importBatchCount}</strong>
@@ -3128,15 +3408,27 @@ function App() {
               </section>
             ) : null}
 
-            <nav className="studio-workflow" aria-label="Studio workflow" data-testid="studio-workflow">
-              <span>1. Import ZIPs</span>
-              <span aria-hidden="true">→</span>
-              <span>2. AI analyzes and matches new photos</span>
-              <span aria-hidden="true">→</span>
-              <span>3. Confirm places in Sorting Queue</span>
-              <span aria-hidden="true">→</span>
-              <span>4. Curate Story suggestions</span>
-            </nav>
+            <section className="studio-workflow" aria-label="Studio workflow" data-testid="studio-workflow">
+              <p className="eyebrow studio-workflow-label">The studio workflow</p>
+              <ol className="studio-workflow-steps">
+                <li>
+                  <span className="studio-workflow-number" aria-hidden="true">01</span>
+                  <div><strong>Import ZIPs</strong><small>Add photographs to the archive.</small></div>
+                </li>
+                <li>
+                  <span className="studio-workflow-number" aria-hidden="true">02</span>
+                  <div><strong>AI analysis</strong><small>Analyze and match new photos.</small></div>
+                </li>
+                <li>
+                  <span className="studio-workflow-number" aria-hidden="true">03</span>
+                  <div><strong>Confirm places</strong><small>Review the Sorting Queue.</small></div>
+                </li>
+                <li>
+                  <span className="studio-workflow-number" aria-hidden="true">04</span>
+                  <div><strong>Curate Story</strong><small>Review and refine suggestions.</small></div>
+                </li>
+              </ol>
+            </section>
 
             <LivingMapPanel
               selectedPlaceId={archivePlaceFilter}
@@ -3580,11 +3872,42 @@ function App() {
               </div>
             ) : null}
 
+            {importVisit ? (
+              <div className="archive-gallery-order" id="filtered-archive-gallery">
+                <div>
+                  <span className="eyebrow">Filtered archive gallery</span>
+                  <p className="result-count" data-testid="gallery-photo-count">{filteredImages.length} photographs</p>
+                </div>
+                <div className="filter-row filter-row-compact" aria-label="Gallery view order">
+                  <button type="button" className={gallerySortMode === "date" ? "active" : ""} aria-pressed={gallerySortMode === "date"} onClick={() => setGallerySortMode("date")}>Chronological order</button>
+                  <button type="button" className={gallerySortMode === "place" ? "active" : ""} aria-pressed={gallerySortMode === "place"} onClick={() => setGallerySortMode("place")}>Group by place</button>
+                </div>
+              </div>
+            ) : null}
+            {importVisit && suggestionFilter === "detail-image" ? (
+              <div className="archive-gallery-order" data-testid="detail-review-controls">
+                <div>
+                  <span className="eyebrow">Visual detail review</span>
+                  <p className="result-count">{filteredImages.length} visible candidates · {pendingDetailCandidates.length} awaiting visual analysis</p>
+                  <p className="result-count">Checks only the actual motif, using a smaller AI model. Place assignments and Story choices stay unchanged. Marked detail images are in the AI category filter.</p>
+                  {detailReviewProgress ? (
+                    <p className="result-count" role="status">
+                      {detailReviewProgress.running ? "Analyzing" : detailReviewProgress.stopped ? "Stopped" : "Finished"} {detailReviewProgress.completed}/{detailReviewProgress.total} · {detailReviewProgress.failed} failed
+                      {detailReviewProgress.model ? ` · ${detailReviewProgress.confirmed} details · ${detailReviewProgress.removed} not details · ${detailReviewProgress.uncertain} uncertain · ${detailReviewProgress.model} · ${detailReviewProgress.inputTokens} input / ${detailReviewProgress.outputTokens} output tokens` : ""}
+                      {detailReviewProgress.stopped ? ` · ${detailReviewProgress.stopped}` : ""}
+                    </p>
+                  ) : null}
+                </div>
+                <button type="button" className="secondary-action" disabled={pendingDetailCandidates.length === 0 || detailReviewProgress?.running || batchVisionProgress?.running} onClick={() => void handleVerifyDetailCandidates()}>
+                  {detailReviewProgress?.running ? "Checking details…" : `Verify next ${Math.min(DETAIL_REVIEW_BATCH_SIZE, pendingDetailCandidates.length)} detail candidates`}
+                </button>
+              </div>
+            ) : null}
             <section className="gallery-grid">
               {timelineItems.map((timelineItem, timelineIndex) => {
                 if (timelineItem.type === "header") {
                   return (
-                    <div key={`header-${timelineItem.dateKey}-${timelineIndex}`} className="timeline-date-header" role="heading" aria-level={3}>
+                    <div key={`header-${timelineItem.groupKey}-${timelineIndex}`} className="timeline-date-header" role="heading" aria-level={3}>
                       <span>{timelineItem.label}</span>
                     </div>
                   );
@@ -3596,6 +3919,17 @@ function App() {
           </div>
         )}
       </section>
+
+      {!isEntryReviewMode && showBackToTop ? (
+        <button
+          type="button"
+          className="archive-back-to-top"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          aria-label="Back to top"
+        >
+          <span aria-hidden="true">↑</span> Back to top
+        </button>
+      ) : null}
 
       {imagePreviewLightbox}
 

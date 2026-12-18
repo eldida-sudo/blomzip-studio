@@ -14,6 +14,7 @@ import type {
   Visit,
 } from "../models/blomzip";
 import { ARCHIVE_STATE_STORE_NAME, openArchiveDatabase } from "./archiveIndexedDb";
+import { validateAnchorImageBackup, type AnchorImageBackupRecord } from "./placeAnchorBackup";
 
 const ARCHIVE_STORAGE_KEY = "blomzip-studio:archive-state:v1";
 const ARCHIVE_SCHEMA = "blomzip.archive-state";
@@ -518,7 +519,7 @@ function isValidVisitShape(value: unknown): boolean {
 }
 
 export type ArchiveBackupParseResult =
-  | { ok: true; state: ArchiveState }
+  | { ok: true; state: ArchiveState; anchorImages?: AnchorImageBackupRecord[] }
   | { ok: false; error: string };
 
 /** Validates an untrusted archive state (backup file or stored snapshot) without touching any stored data. */
@@ -554,6 +555,14 @@ export function validateArchiveBackup(value: unknown): ArchiveBackupParseResult 
 
   if (!archiveStateHasContent(state)) {
     return { ok: false, error: "The backup contains no archive data, so restoring it would only empty Studio." };
+  }
+
+  if (value.anchorImageBackup !== undefined) {
+    const anchorResult = validateAnchorImageBackup(value.anchorImageBackup);
+    if (!anchorResult.ok) {
+      return { ok: false, error: `The combined backup's anchor images could not be read: ${anchorResult.error}` };
+    }
+    return { ok: true, state, anchorImages: anchorResult.records };
   }
 
   return { ok: true, state };

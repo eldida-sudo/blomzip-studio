@@ -26,7 +26,7 @@ import {
   SORTING_BATCH_SIZE,
 } from "./placeSorting";
 import { computeSortingReadiness, runSortingBatch } from "./placeSortingRun";
-import { createEmptyPlaceTrainingState, createMatchResultId, listPendingMatches, upsertMatchResult } from "./placeTraining";
+import { createEmptyPlaceTrainingState, createMatchResultId, listPendingMatches, selectMatchCandidates, upsertMatchResult } from "./placeTraining";
 import type { PlaceMatchOutcome, VisionProvider } from "./visionProvider";
 
 const PLACES = ["seating-area", "raised-bed", "house-wall"];
@@ -148,6 +148,29 @@ describe("planSortingRun", () => {
     expect(plan.items).toHaveLength(5);
     // p0 is already compared for one place, so 2 + 4 * 3.
     expect(plan.comparisonCount).toBe(2 + 4 * 3);
+  });
+
+  it("skips clear close-ups without place clues in both comparison flows", () => {
+    const framing = { frameType: "close-up" as const, confidence: 0.9, reason: "A flower fills the frame." };
+    const records = [
+      record("flower", { placeFrameAssessment: framing }),
+      record("with-clue", { placeFrameAssessment: { ...framing, secondaryVisiblePlaceIds: ["seating-area"] } }),
+      record("uncertain", { placeFrameAssessment: { ...framing, confidence: 0.7 } }),
+      record("unassessed"),
+    ];
+    const visit = visitOf(records);
+    const state = trainedState();
+    const expected = ["with-clue", "uncertain", "unassessed"];
+
+    const plan = planSortingRun(visit, state, PLACES);
+    expect(plan.items.map((item) => item.record.id)).toEqual(expected);
+    expect(plan.comparisonCount).toBe(9);
+    expect(selectMatchCandidates(visit, "seating-area", state).map((item) => item.id)).toEqual(expected);
+    expect(buildSortingDiagnostics(visit, state, PLACES)).toMatchObject({
+      skippedCloseUps: 1,
+      excludedDistinct: 1,
+      candidatesAwaitingComparison: 3,
+    });
   });
 
   it("skips assigned photographs, placeholders and photographs set aside", () => {

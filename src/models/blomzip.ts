@@ -85,10 +85,21 @@ export interface PlaceFrameAssessment {
   secondaryVisiblePlaceIds?: string[];
   /** Version of the matching policy applied after this framing assessment. */
   matchPromptVersion?: number;
+  /** Revision of the independent visual detail classification policy. */
+  detailReviewVersion?: number;
 }
 
 export interface PlaceDetailClassification {
   classifiedAt: string;
+}
+
+/** Independent visual review: never used as geographic evidence or Story selection. */
+export interface DetailAssessment {
+  version: number;
+  classification: "detail" | "not-detail" | "uncertain";
+  confidence: number;
+  reason: string;
+  model: string;
 }
 
 export interface ImageRecord {
@@ -108,6 +119,7 @@ export interface ImageRecord {
   timelineIndex?: number;
   thumbnailUrl?: string;
   placeFrameAssessment?: PlaceFrameAssessment;
+  detailAssessment?: DetailAssessment;
 
   // Exact content fingerprint and occurrence provenance
   contentHash?: string;
@@ -120,6 +132,8 @@ export interface ImageRecord {
   // AI may mark only high-confidence broad courtyard overviews; curators can also set or clear it.
   // Independent of placeId and externalClassification; never a primary assignment or visual anchor.
   overviewClassification?: OverviewClassification;
+  /** Set when a curator removes the overview label, so later visual reviews respect that decision. */
+  overviewAutoMarkDismissed?: boolean;
 
   // Curator-set only: a close-up that belongs to the Canonical Place in `placeId` but has no reliable landmarks.
   // The place is always the record's single `placeId`; this only marks the photograph as non-geographical evidence

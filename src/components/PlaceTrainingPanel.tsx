@@ -11,10 +11,11 @@ import type {
 import { blobToDataUrl, createAnalysisImage, imageUrlToBlob } from "../utils/analysisImage";
 import { createThumbnailUrlForRecord } from "../utils/createThumbnailUrls";
 import { resolvePlaceSignature } from "../utils/placeSignatureCache";
-import { isRecordEligibleNow } from "../utils/externalClassification";
+import { isCloseUpWithoutPlaceClues, isPlaceMatchEligible, isRecordEligibleNow } from "../utils/externalClassification";
 import { isPlaceDetailRecord } from "../utils/placeDetail";
 import { createAnchorImageBackup, importAnchorImageBackup } from "../utils/placeAnchorBackup";
 import { getAnchorImages, putAnchorImage, type StoredAnchorImage } from "../utils/placeAnchorStore";
+import { ANCHOR_IMAGES_RESTORED_EVENT } from "../utils/placeAnchorRecovery";
 import {
   addPlaceAnchors,
   countRemainingCandidates,
@@ -134,6 +135,12 @@ export function PlaceTrainingPanel({
     };
   }, [anchorIdKey, anchorReloadCount]);
 
+  useEffect(() => {
+    const reload = () => setAnchorReloadCount((count) => count + 1);
+    window.addEventListener(ANCHOR_IMAGES_RESTORED_EVENT, reload);
+    return () => window.removeEventListener(ANCHOR_IMAGES_RESTORED_EVENT, reload);
+  }, []);
+
   useEffect(
     () => () => {
       cancelRef.current = true;
@@ -148,6 +155,9 @@ export function PlaceTrainingPanel({
   const pendingMatches = listPendingMatches(visit, place.id, training);
   const nearbyMatches = listNearbyContextMatches(visit, place.id, training);
   const remainingCandidates = countRemainingCandidates(visit, place.id, training);
+  const skippedCloseUps = (visit?.imageRecords ?? []).filter((record) =>
+    isPlaceMatchEligible(record) && isCloseUpWithoutPlaceClues(record)
+  ).length;
   const reevaluationCandidateCount = countReevaluationCandidates(visit, place.id, training);
   const reevaluationComparisons = reevaluationSummary
     ? listReevaluationComparisons(visit, training, reevaluationSummary.resultIds)
@@ -494,7 +504,9 @@ export function PlaceTrainingPanel({
     }
   }
 
-  async function handleReevaluateMatches() {
+  async function handleReevaluateMatches(imageRecordId?: string) {
+    if (isBusy || isMatching) return;
+
     const matchFn = visionProvider.matchPlaceCandidate?.bind(visionProvider);
     const signatureFn = visionProvider.derivePlaceSignature?.bind(visionProvider);
 
@@ -512,10 +524,16 @@ export function PlaceTrainingPanel({
       visitRef.current,
       place.id,
       getTraining(),
-      MAX_REEVALUATION_CANDIDATES_PER_RUN
+      MAX_REEVALUATION_CANDIDATES_PER_RUN,
+      imageRecordId
     );
     if (candidates.length === 0) {
-      setMessage({ tone: "info", text: "There are no eligible existing matches to re-evaluate for this place." });
+      setMessage({
+        tone: "info",
+        text: imageRecordId
+          ? "This photograph is no longer eligible for re-evaluation."
+          : "There are no eligible existing matches to re-evaluate for this place.",
+      });
       return;
     }
 
@@ -730,7 +748,7 @@ export function PlaceTrainingPanel({
         tone: errors > 0 ? "error" : "info",
         text: `Import finished: ${added} added, ${skipped} skipped (already present), ${errors} error(s).`,
       });
-      setAnchorReloadCount((count) => count + 1);
+      window.dispatchEvent(new Event(ANCHOR_IMAGES_RESTORED_EVENT));
     } catch {
       setBackupStatus({ tone: "error", text: "Could not read the selected file. Nothing was imported." });
     } finally {
@@ -755,9 +773,8 @@ export function PlaceTrainingPanel({
         added to the archive. Use {MIN_PLACE_ANCHORS}–{MAX_PLACE_ANCHORS}.
       </p>
       <p className="result-count" data-testid="place-anchor-backup-note">
-        Anchor images are stored in this browser only and are not part of the normal archive backup. For full recovery
-        keep both: the archive backup (anchor details, assignments and history) and the anchor-image backup (the image
-        files). Importing only adds missing images; existing images are never overwritten.
+        The combined archive backup includes the saved visual anchor images for every place. You can also export
+        all anchor images separately here. Importing adds only missing images; existing images are never overwritten.
       </p>
       <div className="place-training-actions" data-testid="place-anchor-backup-controls">
         <button
@@ -767,7 +784,7 @@ export function PlaceTrainingPanel({
           disabled={isBusy}
           onClick={() => void handleExportAnchorImages()}
         >
-          Export anchor images
+          Export all anchor images
         </button>
         <label className={`secondary-action${isBusy ? " is-disabled" : ""}`}>
           Import anchor images
@@ -976,7 +993,7 @@ export function PlaceTrainingPanel({
           disabled={!readiness.ready || isMatching || isBusy || remainingCandidates === 0}
           onClick={() => void handleFindMatches()}
         >
-          Find more photos from this place
+          Find matches among unassigned photos
         </button>
 
         <button
@@ -1006,6 +1023,10 @@ export function PlaceTrainingPanel({
           {remainingCandidates > MAX_MATCH_CANDIDATES_PER_RUN ? ` — each search compares up to ${MAX_MATCH_CANDIDATES_PER_RUN}` : ""}.
         </p>
       )}
+
+      {skippedCloseUps > 0 ? (
+        <p className="result-count">Close-ups skipped in automatic matching: {skippedCloseUps}.</p>
+      ) : null}
 
       <p className="result-count" data-testid="reevaluation-candidate-count">
         {reevaluationCandidateCount} existing unreviewed {reevaluationCandidateCount === 1 ? "match" : "matches"} eligible
@@ -1145,6 +1166,7 @@ export function PlaceTrainingPanel({
           {nearbyMatches.map((match) => {
             const record = recordsById.get(match.imageRecordId);
             const thumbnail = record ? createThumbnailUrlForRecord(record) : undefined;
+            const canReevaluate = selectReevaluationCandidates(visit, place.id, training, 1, match.imageRecordId).length > 0;
 
             return (
               <article key={match.id} className="place-match-item" data-testid={`place-nearby-${match.imageRecordId}`}>
@@ -1157,12 +1179,26 @@ export function PlaceTrainingPanel({
                   </PreviewThumbnailButton>
                 ) : null}
                 <div>
+                  {record ? <strong>{record.filename}</strong> : null}
                   <p>{match.reason}</p>
                   {match.previousEvaluations?.length ? (
                     <small className="place-match-previous">
                       Previous: {match.previousEvaluations[match.previousEvaluations.length - 1].classification} (
                       {percent(match.previousEvaluations[match.previousEvaluations.length - 1].score)})
                     </small>
+                  ) : null}
+                  {canReevaluate ? (
+                    <div className="place-anchor-actions">
+                      <button
+                        type="button"
+                        className="secondary-action"
+                        aria-label={`Re-evaluate ${record?.filename ?? "this photo"}`}
+                        disabled={!readiness.ready || isMatching || isBusy}
+                        onClick={() => void handleReevaluateMatches(match.imageRecordId)}
+                      >
+                        Re-evaluate this photo
+                      </button>
+                    </div>
                   ) : null}
                 </div>
               </article>

@@ -138,6 +138,7 @@ textarea {
 
 .archive-overview-card,
 .archive-batches-card,
+.archive-framing-card,
 .import-feedback-card,
 .ai-inbox-card {
   flex-direction: column;
@@ -147,6 +148,7 @@ textarea {
 
 .archive-overview-card h3,
 .archive-batches-card h3,
+.archive-framing-card h3,
 .ai-inbox-card h3 {
   margin: 0;
   font-size: 16px;
@@ -4107,4 +4109,105 @@ button.active {
   margin-top: 96px;
   font-size: 1.2rem;
   color: #55604f;
+}
+
+.archive-gallery-order {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #e2d8c8;
+  border-radius: 12px;
+  background: #f7f4ec;
+}
+
+.archive-gallery-order .eyebrow {
+  margin: 0;
+  color: #53684f;
+}
+
+.archive-back-to-top {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 15px;
+  border: 1px solid #526b4e;
+  border-radius: 999px;
+  background: #273d29;
+  color: #f7f4ec;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(36, 49, 38, 0.22);
+}
+
+.archive-back-to-top:hover,
+.archive-back-to-top:focus-visible {
+  background: #405c3f;
+}
+
+/* Editorial workflow strip */
+.studio-workflow {
+  padding: 13px 0 15px;
+  border-top: 1px solid #d8cebc;
+  border-bottom: 1px solid #d8cebc;
+}
+.studio-workflow-label {
+  color: #52664e;
+  margin: 0 0 12px;
+}
+.studio-workflow-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.studio-workflow-steps li {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+  padding: 0 12px;
+  border-left: 1px solid #d8cebc;
+}
+.studio-workflow-steps li:first-child {
+  border-left: 0;
+  padding-left: 0;
+}
+.studio-workflow-number {
+  font-family: Georgia, serif;
+  font-size: 24px;
+  line-height: 1;
+  color: #65765e;
+  font-variant-numeric: lining-nums;
+  flex: 0 0 auto;
+}
+.studio-workflow-steps strong {
+  display: block;
+  font-family: Georgia, serif;
+  font-size: 17px;
+  line-height: 1.18;
+  font-weight: 400;
+  color: #243126;
+  margin-bottom: 4px;
+}
+.studio-workflow-steps small {
+  display: block;
+  color: #566054;
+  font-size: 12px;
+  line-height: 1.45;
+}
+@media (max-width: 1050px) {
+  .studio-workflow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 0; }
+  .studio-workflow-steps li:nth-child(odd) { border-left: 0; padding-left: 0; }
+}
+@media (max-width: 480px) {
+  .studio-workflow-steps { grid-template-columns: 1fr; }
+  .studio-workflow-steps li { border-left: 0; padding-left: 0; }
 }

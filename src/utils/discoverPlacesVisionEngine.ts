@@ -1,6 +1,6 @@
 import type { Entry, ImageRecord, Visit } from "../models/blomzip";
 import { parseCaptureDate } from "./captureDate";
-import { isPlaceMatchEligible } from "./externalClassification";
+import { isAutomaticPlaceMatchEligible } from "./externalClassification";
 
 export interface VisionPlaceCandidateGroup {
   id: string;
@@ -141,7 +141,7 @@ function buildFeatureRows(visit: Visit, importBatchId?: string | null): FeatureR
     ? imageRecords.filter((record) => record.importBatchId === importBatchId)
     : imageRecords;
 
-  const unassignedRecords = recordsToAnalyze.filter(isPlaceMatchEligible);
+  const unassignedRecords = recordsToAnalyze.filter(isAutomaticPlaceMatchEligible);
 
   return unassignedRecords.map((record, index) => {
     const width = record.width ?? 0;

@@ -505,6 +505,55 @@ describe("App", () => {
     expect(undatedCard?.textContent).toContain("The Bicycle Trellis Bed");
   });
 
+  it("can apply saved overview analysis to the older archive from Archive tools", async () => {
+    const archive = structuredClone(importedArchiveState);
+    const [older, missing] = archive.visit.imageRecords!;
+    archive.visit.imageRecords = [
+      { ...older, placeFrameAssessment: { frameType: "courtyard-overview", confidence: 0.95, reason: "Several places are visible." } },
+      missing,
+    ];
+    archive.visit.importBatches = [];
+    mockImportState = archive;
+
+    act(() => root.render(<App />));
+    await waitForArchiveHydration();
+
+    const panel = container.querySelector('[data-testid="archive-framing-review"]')!;
+    expect(panel.textContent).toContain("Saved analysis to apply: 1");
+    expect(panel.textContent).toContain("Awaiting visual analysis: 1");
+    const apply = Array.from(panel.querySelectorAll("button")).find((button) => button.textContent?.includes("Apply saved analysis"))!;
+    act(() => apply.click());
+
+    expect(container.querySelector('[data-testid="gallery-overview-entry-1"]')?.textContent).toBe("Courtyard Overview");
+    expect(panel.textContent).toContain("Applied saved analysis to 1 photo");
+  });
+
+  it("labels stored visual details without a place and includes them in the detail filter", async () => {
+    const archive = structuredClone(importedArchiveState);
+    const [detail, wideView] = archive.visit.imageRecords!;
+    archive.visit.imageRecords = [
+      { ...detail, placeFrameAssessment: { frameType: "close-up", confidence: 0.94, reason: "A flower fills the frame." } },
+      { ...wideView, overviewClassification: { classifiedAt: "2026-07-08T00:00:00.000Z", source: "ai" } },
+    ];
+    archive.visit.importBatches = [];
+    mockImportState = archive;
+
+    act(() => root.render(<App />));
+    await waitForArchiveHydration();
+
+    expect(container.querySelector('[data-testid="gallery-detail-image-entry-1"]')?.textContent).toBe("Detail image");
+    expect(container.querySelector('[data-testid="gallery-overview-entry-2"]')?.textContent).toBe("Courtyard Overview");
+
+    const filter = container.querySelector<HTMLSelectElement>('select[aria-label="AI suggestion category filter"]')!;
+    act(() => {
+      filter.value = "verified-detail";
+      filter.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    expect(container.querySelectorAll(".gallery-card")).toHaveLength(1);
+    expect(container.querySelector(".gallery-card")?.textContent).toContain("courtyard-01.jpg");
+  });
+
   it("separates workflow, curator selections, and a compact AI recommendation summary in gallery cards", async () => {
     const hierarchyState = JSON.parse(JSON.stringify(importedArchiveState)) as { summary: ZipImportSummary; visit: Visit };
     hierarchyState.visit.entries[0] = {

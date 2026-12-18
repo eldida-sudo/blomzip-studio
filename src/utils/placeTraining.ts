@@ -9,7 +9,7 @@ import type {
   Visit,
 } from "../models/blomzip";
 
-import { EXTERNAL_BLOCKED_MESSAGE, isExternalRecord, isPlaceMatchEligible } from "./externalClassification";
+import { EXTERNAL_BLOCKED_MESSAGE, isAutomaticPlaceMatchEligible, isExternalRecord, isPlaceMatchEligible } from "./externalClassification";
 import { isOverviewRecord, OVERVIEW_BLOCKED_MESSAGE } from "./courtyardOverview";
 import { isPlaceDetailRecord, PLACE_DETAIL_BLOCKED_MESSAGE } from "./placeDetail";
 
@@ -153,7 +153,7 @@ export function selectMatchCandidates(
   );
 
   return visit.imageRecords
-    .filter((record) => isPlaceMatchEligible(record) && hasRuntimeImageData(record) && !judged.has(record.id))
+    .filter((record) => isAutomaticPlaceMatchEligible(record) && hasRuntimeImageData(record) && !judged.has(record.id))
     .slice(0, limit);
 }
 
@@ -166,7 +166,7 @@ function isReevaluationEligible(
   state: PlaceTrainingState,
   record: ImageRecord
 ): boolean {
-  if (!isPlaceMatchEligible(record) || !hasRuntimeImageData(record)) {
+  if (!isAutomaticPlaceMatchEligible(record) || !hasRuntimeImageData(record)) {
     return false;
   }
 
@@ -185,10 +185,31 @@ export function selectReevaluationCandidates(
   visit: Visit | null,
   placeId: string,
   state: PlaceTrainingState,
-  limit: number = MAX_REEVALUATION_CANDIDATES_PER_RUN
+  limit: number = MAX_REEVALUATION_CANDIDATES_PER_RUN,
+  imageRecordId?: string
 ): ImageRecord[] {
-  return (visit?.imageRecords ?? [])
-    .filter((record) => isReevaluationEligible(placeId, state, record))
+  if (imageRecordId) {
+    const record = visit?.imageRecords?.find((candidate) => candidate.id === imageRecordId);
+    return record && isReevaluationEligible(placeId, state, record) ? [record] : [];
+  }
+
+  const eligible = (visit?.imageRecords ?? [])
+    .filter((record) => isReevaluationEligible(placeId, state, record));
+  const resultsByRecordId = new Map(
+    state.matchResults.filter((result) => result.placeId === placeId && result.status === "pending" && !result.review)
+      .map((result) => [result.imageRecordId, result])
+  );
+  const newestVersion = Math.max(0, ...eligible.map((record) => resultsByRecordId.get(record.id)?.analysisVersion ?? 0));
+  const older = eligible.filter((record) => (resultsByRecordId.get(record.id)?.analysisVersion ?? 0) < newestVersion);
+  // Exhaust older model results before spending calls on candidates already
+  // re-evaluated by the newer model; within one version, revisit oldest results first.
+  return (older.length > 0 ? older : eligible)
+    .sort((left, right) => {
+      const a = resultsByRecordId.get(left.id);
+      const b = resultsByRecordId.get(right.id);
+      return (a?.analysisVersion ?? 0) - (b?.analysisVersion ?? 0) ||
+        (a?.matchedAt ?? "").localeCompare(b?.matchedAt ?? "");
+    })
     .slice(0, limit);
 }
 

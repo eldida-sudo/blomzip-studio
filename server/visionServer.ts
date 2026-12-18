@@ -14,6 +14,9 @@ import {
 
 const app = express();
 const port = Number(process.env.VISION_SERVER_PORT ?? 8787);
+const VISION_MODEL = process.env.BLOMZIP_VISION_MODEL?.trim() || "gpt-6.1-terra";
+const DETAIL_MODEL = process.env.BLOMZIP_DETAIL_MODEL?.trim() || "gpt-6-luna";
+const placeMatchEngineVersion = `${PLACE_MATCH_ENGINE_VERSION}:${VISION_MODEL}`;
 
 app.use(cors());
 app.use(express.json({ limit: "40mb" }));
@@ -25,7 +28,58 @@ const client = new OpenAI({
 });
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, placeMatchEngineVersion: PLACE_MATCH_ENGINE_VERSION });
+  res.json({ ok: true, placeMatchEngineVersion, visionModel: VISION_MODEL });
+});
+
+// Small, deliberately independent motif review. No place matching, Story or hero analysis.
+app.post("/api/vision/classify-detail", async (req, res) => {
+  try {
+    const { imageDataUrl } = req.body ?? {};
+    if (typeof imageDataUrl !== "string" || !imageDataUrl.startsWith("data:image/")) {
+      return res.status(400).json({ error: "An image data URL is required." });
+    }
+    const response = await client.responses.create({
+      model: DETAIL_MODEL,
+      input: [{
+        role: "user",
+        content: [
+          { type: "input_text", text: "Classify the photograph's actual visual focus, ignoring its location. A detail is a tight view of a flower, plant, leaf, insect, texture, or small garden object where that subject dominates. A whole flower bed, wide garden scene, building, or person in surroundings is not a detail, even when flowers appear. If the framing is ambiguous, choose uncertain. Do not infer location or identify species. Return a short reason and confidence from 0 to 1." },
+          { type: "input_image", image_url: imageDataUrl, detail: "low" },
+        ],
+      }],
+      reasoning: { effort: "low" },
+      max_output_tokens: 1000,
+      text: { format: {
+        type: "json_schema",
+        name: "blomzip_detail_review",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            classification: { type: "string", enum: ["detail", "not-detail", "uncertain"] },
+            confidence: { type: "number" },
+            reason: { type: "string" },
+          },
+          required: ["classification", "confidence", "reason"],
+          additionalProperties: false,
+        },
+      } },
+    });
+    if (response.status === "incomplete" || !response.output_text) {
+      return res.status(502).json({ error: "Detail review incomplete.", usage: response.usage });
+    }
+    res.json({
+      ...JSON.parse(response.output_text),
+      model: DETAIL_MODEL,
+      inputTokens: response.usage?.input_tokens ?? null,
+      outputTokens: response.usage?.output_tokens ?? null,
+    });
+  } catch (error) {
+    console.error("Detail review failed:", error);
+    res.status(error instanceof OpenAI.APIError && error.status === 429 ? 429 : 500).json({
+      error: error instanceof Error ? error.message : "Detail review failed.",
+    });
+  }
 });
 
 app.post("/api/vision/analyze", async (req, res) => {
@@ -54,7 +108,7 @@ app.post("/api/vision/analyze", async (req, res) => {
     }
 
     const response = await client.responses.create({
-      model: "gpt-5-mini",
+      model: VISION_MODEL,
       input: [
         {
           role: "user",
@@ -89,7 +143,7 @@ app.post("/api/vision/analyze", async (req, res) => {
                 "When recommending hero_potential, state whether the visible evidence makes it more suitable as a place hero, story hero, both, or neither, and explain why. Use neither for useful archive, documentation or story images that are not visually strong enough to lead. Reserve both for images that are genuinely strong in both roles. " +
                 "For place_frame_assessment, identify framing AND place focus. Use focused-place only when one distinct canonical location dominates the frame; a recognizable object or place inside a broad scene is not enough. " +
                 "Use courtyard-overview when the image communicates the layout or relationship among several courtyard zones, such as parking, lawn, paths, beds and seating. This remains an overview when a table, bed or other individual feature is recognizable, if no single place dominates the composition. " +
-                "Use multiple-places when two or a few neighbouring locations share the frame without one focus, but the image does not communicate the broader courtyard layout. Use close-up when too little fixed geography is visible; use unclear when uncertain. " +
+                "Use multiple-places when two or a few neighbouring locations share the frame without one focus, but the image does not communicate the broader courtyard layout. Use close-up when the visual composition is a tight study of a flower, plant, leaf, insect, small object, texture, or other detail, with the subject dominating the photograph. Close-up describes framing and visual intent independently of whether the place is known. Do not label a wide shot, a distant flower, an overview, a portrait of a person in their surroundings, or a normal place view as close-up merely because its place is unknown or its photograph is vertical. Use unclear for framing that genuinely cannot be determined. " +
                 "The canonical places and IDs are: parking (Parking Edge — needs reassignment), raised-bed (The Raised Beds), seating-area (The Seating Area), central-lawn (The Lawn), shade-corner (The Shade Corner), rock-garden (The Rock Garden), garden-border (The Garden Border), house-wall (The Bicycle Trellis Bed), entrance (Under the Pine), parking-trellis (The Parking Trellis), miriams-bed (Miriam's Bed), compost-area (The Compost Area), garden-arch (The Garden Arch), under-maple (Under the Maple), parking-peninsula (The Parking Peninsula), front-gate (The Front Gate), house-gable (The House Gable). " +
                 "Set primary_place_id only when a single listed canonical place is clearly the visual focus; otherwise null. Put other listed places that are visibly present in secondary_visible_place_ids, never as competing primary claims. Do not list places that are only inferred or outside the frame. " +
                 "Give confidence from 0 to 1 and a short visual reason. Only use confidence 0.85 or higher when the framing is unmistakable. " +
@@ -104,7 +158,7 @@ app.post("/api/vision/analyze", async (req, res) => {
           ],
         },
       ],
-      reasoning: { effort: "minimal" },
+      reasoning: { effort: "low" },
       text: {
         format: {
           type: "json_schema",
@@ -303,7 +357,7 @@ app.post("/api/vision/compare-map", async (req, res) => {
     }
 
     const response = await client.responses.create({
-      model: "gpt-5-mini",
+      model: VISION_MODEL,
       input: [{
         role: "user",
         content: [
@@ -376,7 +430,7 @@ app.post("/api/vision/place-signature", async (req, res) => {
     }
 
     const response = await client.responses.create({
-      model: "gpt-5-mini",
+      model: VISION_MODEL,
       input: [
         {
           role: "user",
@@ -523,7 +577,7 @@ app.post("/api/vision/match-place", async (req, res) => {
     ];
 
     const response = await client.responses.create({
-      model: "gpt-5-mini",
+      model: VISION_MODEL,
       input: [{ role: "user", content }],
       reasoning: { effort: "low" },
       max_output_tokens: 1600,
@@ -586,7 +640,7 @@ app.post("/api/vision/match-place", async (req, res) => {
       console.warn("Place-match dropped features outside the signature:", dropped);
     }
 
-    res.json({ outputText: JSON.stringify(result), engineVersion: PLACE_MATCH_ENGINE_VERSION, usage: response.usage });
+    res.json({ outputText: JSON.stringify(result), engineVersion: placeMatchEngineVersion, usage: response.usage });
   } catch (error) {
     console.error(error);
     res.status(500).json({
@@ -597,7 +651,7 @@ app.post("/api/vision/match-place", async (req, res) => {
 
 app.listen(port, () => {
   console.log(
-    `Blomzip vision proxy running on http://localhost:${port} (place-match engine ${PLACE_MATCH_ENGINE_VERSION})`
+    `Blomzip vision proxy running on http://localhost:${port} (place-match engine ${placeMatchEngineVersion})`
   );
 });
   

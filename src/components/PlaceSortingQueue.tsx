@@ -5,6 +5,7 @@ import { blobToDataUrl, createAnalysisImage, imageUrlToBlob } from "../utils/ana
 import { createThumbnailUrlForRecord } from "../utils/createThumbnailUrls";
 import { MIN_PLACE_ANCHORS } from "../utils/placeTraining";
 import { getAnchorImages, type StoredAnchorImage } from "../utils/placeAnchorStore";
+import { ANCHOR_IMAGES_RESTORED_EVENT, restoreMissingAnchorImagesFromArchive } from "../utils/placeAnchorRecovery";
 import {
   buildSortingDiagnostics,
   buildSortingQueue,
@@ -80,7 +81,7 @@ function SortingDiagnosticsList({ diagnostics, testId }: { diagnostics: SortingD
       <li>{diagnostics.totalPhotos} photographs in archive, {diagnostics.assigned} assigned, {diagnostics.unassigned} unassigned</li>
       <li>
         Excluded among unassigned (reasons may overlap): {diagnostics.excludedOverview} Overview, {diagnostics.excludedDetail} Place Detail,{" "}
-        {diagnostics.excludedExternal} External / Inspiration, {diagnostics.excludedNotSure} Not sure — {diagnostics.excludedDistinct} photographs in total
+        {diagnostics.excludedExternal} External / Inspiration, {diagnostics.excludedNotSure} Not sure, {diagnostics.skippedCloseUps} close-ups without place clues — {diagnostics.excludedDistinct} photographs in total
       </li>
       <li>{diagnostics.candidates} candidate photographs after exclusions</li>
       <li>{diagnostics.candidatesWithoutImageData} candidates without usable image data</li>
@@ -124,6 +125,9 @@ export function PlaceSortingQueue({
   const { open: openImagePreview, lightbox } = useImagePreview();
   const [anchorImages, setAnchorImages] = useState<Map<string, StoredAnchorImage>>(new Map());
   const [anchorsLoaded, setAnchorsLoaded] = useState(false);
+  const [anchorReloadCount, setAnchorReloadCount] = useState(0);
+  const [isRestoringAnchors, setIsRestoringAnchors] = useState(false);
+  const [anchorRecoveryMessage, setAnchorRecoveryMessage] = useState<string | null>(null);
   const [isExpanded, setIsExpanded] = useState(true);
   const [order, setOrder] = useState<SortingOrder>("priority");
   const [view, setView] = useState<"gallery" | "focus">("gallery");
@@ -165,7 +169,28 @@ export function PlaceSortingQueue({
     return () => {
       cancelled = true;
     };
-  }, [anchorIdKey]);
+  }, [anchorIdKey, anchorReloadCount]);
+
+  useEffect(() => {
+    const reload = () => setAnchorReloadCount((count) => count + 1);
+    window.addEventListener(ANCHOR_IMAGES_RESTORED_EVENT, reload);
+    return () => window.removeEventListener(ANCHOR_IMAGES_RESTORED_EVENT, reload);
+  }, []);
+
+  async function handleRestoreAnchors() {
+    if (!visit || isRestoringAnchors || isRunning) return;
+    setIsRestoringAnchors(true);
+    setAnchorRecoveryMessage(null);
+    try {
+      const result = await restoreMissingAnchorImagesFromArchive(visit, getTraining());
+      setAnchorRecoveryMessage(`${result.restoredById + result.restoredByFilename} restored (${result.restoredById} linked archive photos, ${result.restoredByFilename} matching filenames and places). ${result.unavailable} still unavailable; ${result.failed} failed.`);
+      window.dispatchEvent(new Event(ANCHOR_IMAGES_RESTORED_EVENT));
+    } catch (error) {
+      setAnchorRecoveryMessage(error instanceof Error ? error.message : "Could not restore anchor images.");
+    } finally {
+      setIsRestoringAnchors(false);
+    }
+  }
 
   useEffect(
     () => () => {
@@ -585,6 +610,11 @@ export function PlaceSortingQueue({
       <p className="result-count" data-testid="sorting-summary" role="status">
         {queue.length} photos need a place decision · {eligiblePlaceIds.length} of {readinessRows.length} places have enough anchors
       </p>
+      {diagnostics.skippedCloseUps > 0 ? (
+        <p className="result-count">
+          Close-ups skipped in automatic matching: {diagnostics.skippedCloseUps}.
+        </p>
+      ) : null}
       <p className="sorting-queue-guidance">
         New ZIP photos are analyzed and matched automatically. Review the proposed primary place here; only approve when it matches
         the photo’s focus. Other visible places are context. Nothing is assigned until you confirm it.
@@ -666,6 +696,16 @@ export function PlaceSortingQueue({
         </details>
       ) : null}
 
+      {anchorsLoaded && readinessRows.some((row) => row.missingAnchors > 0) ? (
+        <div className="place-match-list">
+          <p className="result-count">{readinessRows.reduce((total, row) => total + row.missingAnchors, 0)} registered visual anchors are missing their image files.</p>
+          <button type="button" className="secondary-action" disabled={!visit || isRestoringAnchors || isRunning} onClick={() => void handleRestoreAnchors()}>
+            {isRestoringAnchors ? "Restoring visual anchors…" : "Restore missing anchors from archive"}
+          </button>
+          <p className="result-count">Uses linked archive photographs, or a unique matching filename, place and image proportions. Existing anchors and approvals are preserved. No AI calls.</p>
+        </div>
+      ) : null}
+      {anchorRecoveryMessage ? <p className="result-count" role="status">{anchorRecoveryMessage}</p> : null}
       <details className="place-match-list" data-testid="training-readiness">
         <summary>Training readiness ({eligiblePlaceIds.length}/{readinessRows.length} eligible)</summary>
         <p className="result-count">

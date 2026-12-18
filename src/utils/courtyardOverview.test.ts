@@ -186,7 +186,7 @@ describe("secondary visible-place references", () => {
     const visit = ok(setOverviewVisiblePlaces(visitOf([overviewRecord()]), "ov", [rock])).visit;
     const cleared = ok(clearRecordOverview(visit, "ov")).visit;
 
-    expect(cleared.imageRecords?.[0]).toEqual(record("ov"));
+    expect(cleared.imageRecords?.[0]).toEqual(record("ov", { overviewAutoMarkDismissed: true }));
     expect(createEmptyPlaceTrainingState().anchorsByPlaceId).toEqual({});
   });
 });

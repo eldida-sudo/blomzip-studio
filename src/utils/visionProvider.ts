@@ -1,5 +1,6 @@
 import { getPlaceById } from "../data/canonicalPlaces";
 import type {
+  DetailAssessment,
   HeroAssessment,
   PlaceMatchClassification,
   HeroAssessmentRole,
@@ -9,7 +10,7 @@ import type {
   VisualEvidenceSignalId,
 } from "../models/blomzip";
 
-export const VISION_ANALYSIS_VERSION = 4;
+export const VISION_ANALYSIS_VERSION = 5;
 
 const VISUAL_EVIDENCE_SIGNAL_IDS: ReadonlySet<VisualEvidenceSignalId> = new Set([
   "human-activity",
@@ -202,9 +203,15 @@ export function parsePlaceMatchOutput(
 
 // Provider boundary: real image analysis must be implemented behind this interface
 // so the rest of the app (and tests) never depend on a specific vision API.
+export type DetailReviewResult = Omit<DetailAssessment, "version"> & {
+  inputTokens: number | null;
+  outputTokens: number | null;
+};
+
 export interface VisionProvider {
   readonly id: string;
   analyzeImage(request: VisionAnalysisRequest): Promise<VisualAnalysisResult>;
+  classifyDetail?(request: VisionAnalysisRequest): Promise<DetailReviewResult>;
   derivePlaceSignature?(request: PlaceSignatureRequest): Promise<PlaceSignature>;
   matchPlaceCandidate?(request: PlaceMatchRequest): Promise<PlaceMatchOutcome>;
 }
@@ -322,6 +329,31 @@ async function imageUrlToDataUrl(imageUrl: string): Promise<string> {
 }
 
 export class ProxyVisionProvider implements VisionProvider {
+  async classifyDetail(request: VisionAnalysisRequest): Promise<DetailReviewResult> {
+    if (!request.imageUrl) throw new Error("No image data is available for detail review.");
+    const response = await fetch("/api/vision/classify-detail", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ imageDataUrl: await imageUrlToDataUrl(request.imageUrl) }),
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(`${response.status}: ${payload.error ?? "Detail review failed."}`);
+    if (!["detail", "not-detail", "uncertain"].includes(payload.classification) ||
+        typeof payload.confidence !== "number" || !Number.isFinite(payload.confidence) ||
+        payload.confidence < 0 || payload.confidence > 1 ||
+        typeof payload.reason !== "string" || typeof payload.model !== "string") {
+      throw new Error("Invalid detail review response.");
+    }
+    return {
+      classification: payload.classification,
+      confidence: payload.confidence,
+      reason: payload.reason,
+      model: payload.model,
+      inputTokens: Number.isFinite(payload.inputTokens) ? payload.inputTokens : null,
+      outputTokens: Number.isFinite(payload.outputTokens) ? payload.outputTokens : null,
+    };
+  }
+
   readonly id = "blomzip-vision-proxy";
 
   async derivePlaceSignature(request: PlaceSignatureRequest): Promise<PlaceSignature> {
