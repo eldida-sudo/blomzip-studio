@@ -132,6 +132,8 @@ export interface ImageRecord {
   // AI may mark only high-confidence broad courtyard overviews; curators can also set or clear it.
   // Independent of placeId and externalClassification; never a primary assignment or visual anchor.
   overviewClassification?: OverviewClassification;
+  /** Set when a curator removes the overview label, so later visual reviews respect that decision. */
+  overviewAutoMarkDismissed?: boolean;
 
   // Curator-set only: a close-up that belongs to the Canonical Place in `placeId` but has no reliable landmarks.
   // The place is always the record's single `placeId`; this only marks the photograph as non-geographical evidence

@@ -141,7 +141,7 @@ describe("manual Place Detail classification", () => {
     expect(markRecordPlaceDetail(overview, "o", "seating-area", NOW).ok).toBe(false);
     expect(markRecordExternal(marked, "d", NOW).ok).toBe(false);
     expect(markRecordOverview(marked, "d", NOW).ok).toBe(false);
-    expect(ok(clearRecordOverview(overview, "o")).visit.imageRecords![0]).toEqual(record("o"));
+    expect(ok(clearRecordOverview(overview, "o")).visit.imageRecords![0]).toEqual(record("o", { overviewAutoMarkDismissed: true }));
   });
 });
 

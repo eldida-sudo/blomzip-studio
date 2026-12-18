@@ -69,7 +69,7 @@ export function clearRecordOverview(visit: Visit, imageRecordId: string): Overvi
     ok: true,
     visit: replaceRecord(visit, imageRecordId, (candidate) => {
       const { overviewClassification: _removed, ...rest } = candidate;
-      return rest;
+      return { ...rest, overviewAutoMarkDismissed: true };
     }),
   };
 }

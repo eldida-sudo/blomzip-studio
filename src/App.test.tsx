@@ -505,6 +505,29 @@ describe("App", () => {
     expect(undatedCard?.textContent).toContain("The Bicycle Trellis Bed");
   });
 
+  it("can apply saved overview analysis to the older archive from Archive tools", async () => {
+    const archive = structuredClone(importedArchiveState);
+    const [older, missing] = archive.visit.imageRecords!;
+    archive.visit.imageRecords = [
+      { ...older, placeFrameAssessment: { frameType: "courtyard-overview", confidence: 0.95, reason: "Several places are visible." } },
+      missing,
+    ];
+    archive.visit.importBatches = [];
+    mockImportState = archive;
+
+    act(() => root.render(<App />));
+    await waitForArchiveHydration();
+
+    const panel = container.querySelector('[data-testid="archive-framing-review"]')!;
+    expect(panel.textContent).toContain("Saved analysis to apply: 1");
+    expect(panel.textContent).toContain("Awaiting visual analysis: 1");
+    const apply = Array.from(panel.querySelectorAll("button")).find((button) => button.textContent?.includes("Apply saved analysis"))!;
+    act(() => apply.click());
+
+    expect(container.querySelector('[data-testid="gallery-overview-entry-1"]')?.textContent).toBe("Courtyard Overview");
+    expect(panel.textContent).toContain("Applied saved analysis to 1 photo");
+  });
+
   it("labels stored visual details without a place and includes them in the detail filter", async () => {
     const archive = structuredClone(importedArchiveState);
     const [detail, wideView] = archive.visit.imageRecords!;

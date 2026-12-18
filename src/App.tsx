@@ -51,6 +51,7 @@ import {
   setOverviewVisiblePlaces,
 } from "./utils/courtyardOverview";
 import { applyPlaceFrameAssessment, DETAIL_IMAGE_LABEL, DETAIL_REVIEW_VERSION, isVisualDetail } from "./utils/placeFrameClassification";
+import { ARCHIVE_FRAMING_BATCH_SIZE, isArchiveFramingReviewCandidate, planArchiveFramingReview } from "./utils/archiveFramingReview";
 import { BulkPlaceAssignPanel } from "./components/BulkPlaceAssignPanel";
 import { PlaceDetailBulkPanel } from "./components/PlaceDetailBulkPanel";
 import {
@@ -527,31 +528,47 @@ type DetailReviewProgress = {
   model?: string; inputTokens?: number; outputTokens?: number; stopped?: string;
 };
 
+interface FramingProgress {
+  completed: number;
+  total: number;
+  failed: number;
+  running: boolean;
+  stopped?: string;
+}
+
 async function runImportedBatchPreflight(options: {
   visit: Visit;
   batchId?: string;
   recordIds?: string[];
   detailOnly?: boolean;
+  archiveReview?: boolean;
   provider: VisionProvider;
   commitVisit: (updater: Visit | null | ((current: Visit | null) => Visit | null)) => void;
   commitTraining: (updater: (current: PlaceTrainingState) => PlaceTrainingState) => void;
-  setProgress: (progress: { completed: number; total: number; failed: number; running: boolean } | null) => void;
+  setProgress: (progress: FramingProgress | null) => void;
   setAutoRunBatchId: (batchId: string) => void;
 }): Promise<void> {
-  const { visit, batchId, recordIds, detailOnly = false, provider, commitVisit, commitTraining, setProgress, setAutoRunBatchId } = options;
+  const {
+    visit, batchId, recordIds, detailOnly = false, archiveReview = false,
+    provider, commitVisit, commitTraining, setProgress, setAutoRunBatchId,
+  } = options;
   const targetRecordIds = recordIds ? new Set(recordIds) : null;
-  const targets = (visit.imageRecords ?? []).filter(
-    (record) =>
-      (targetRecordIds ? targetRecordIds.has(record.id) : record.importBatchId === batchId) &&
-      Boolean(record.thumbnailUrl) &&
-      (detailOnly
-        ? !isExternalRecord(record) && !isPlaceDetailRecord(record) &&
-          record.placeFrameAssessment?.detailReviewVersion !== DETAIL_REVIEW_VERSION
-        : isAutomaticPlaceMatchEligible(record) &&
-          record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION)
-  );
+  const targets = (visit.imageRecords ?? []).filter((record) => {
+    const inScope = targetRecordIds ? targetRecordIds.has(record.id) : record.importBatchId === batchId;
+    if (!inScope || !record.thumbnailUrl) return false;
+
+    if (archiveReview) return isArchiveFramingReviewCandidate(record) && !record.placeFrameAssessment;
+    if (detailOnly) {
+      return !isExternalRecord(record) && !isPlaceDetailRecord(record) &&
+        record.placeFrameAssessment?.detailReviewVersion !== DETAIL_REVIEW_VERSION;
+    }
+
+    return isAutomaticPlaceMatchEligible(record) &&
+      record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION;
+  });
   let completed = 0;
   let failed = 0;
+  let stopped: string | undefined;
   const assessedRecordIds = new Set<string>();
 
   setProgress({ completed, total: targets.length, failed, running: targets.length > 0 });
@@ -584,7 +601,8 @@ async function runImportedBatchPreflight(options: {
         const currentRecord = currentVisit.imageRecords?.find((record) => record.id === imageRecord.id);
         if (
           !currentRecord ||
-          (targetRecordIds ? !targetRecordIds.has(currentRecord.id) : currentRecord.importBatchId !== batchId)
+          (targetRecordIds ? !targetRecordIds.has(currentRecord.id) : currentRecord.importBatchId !== batchId) ||
+          (archiveReview && (!isArchiveFramingReviewCandidate(currentRecord) || currentRecord.placeFrameAssessment))
         ) {
           return currentVisit;
         }
@@ -597,7 +615,7 @@ async function runImportedBatchPreflight(options: {
               ? applyPlaceFrameAssessment(record, placeFrameAssessment, analyzedAt, !detailOnly)
               : record
           ),
-          entries: currentVisit.entries.map((entry) =>
+          entries: archiveReview ? currentVisit.entries : currentVisit.entries.map((entry) =>
             entry.imageRecordId === imageRecord.id
               ? {
                   ...applyFrameTypeSuggestion(entry, placeFrameAssessment),
@@ -608,11 +626,14 @@ async function runImportedBatchPreflight(options: {
           ),
         };
 
-        return applyStoryRecommendations(nextVisit);
+        return archiveReview ? nextVisit : applyStoryRecommendations(nextVisit);
       });
     } catch (error) {
       failed += 1;
-      console.error(`ZIP place-frame preflight failed for ${imageRecord.filename}`, error);
+      console.error(`Photo framing review failed for ${imageRecord.filename}`, error);
+      if (archiveReview && error instanceof Error && /429|no credits|insufficient.quota|credit.balance/i.test(error.message)) {
+        stopped = error.message;
+      }
     }
 
     completed += 1;
@@ -620,11 +641,13 @@ async function runImportedBatchPreflight(options: {
       completed,
       total: targets.length,
       failed,
-      running: completed < targets.length,
+      running: !stopped && completed < targets.length,
+      stopped,
     });
+    if (stopped) break;
   }
 
-  if (!detailOnly && assessedRecordIds.size > 0) {
+  if (!archiveReview && !detailOnly && assessedRecordIds.size > 0) {
     commitTraining((current) => ({
       ...current,
       matchResults: current.matchResults.filter(
@@ -636,7 +659,7 @@ async function runImportedBatchPreflight(options: {
     }));
   }
 
-  if (!detailOnly && batchId) {
+  if (!archiveReview && !detailOnly && batchId) {
     setAutoRunBatchId(batchId);
   }
 }
@@ -700,12 +723,12 @@ function App() {
   const [activeVisionGroupId, setActiveVisionGroupId] = useState<string | null>(null);
   const [overviewObservationEngine] = useState<ObservationEngine>(() => new MockObservationEngine());
   const [visionProvider] = useState(() => createVisionProvider());
-  const [batchVisionProgress, setBatchVisionProgress] = useState<{
-    completed: number;
-    total: number;
-    failed: number;
-    running: boolean;
-  } | null>(null);
+  const [batchVisionProgress, setBatchVisionProgress] = useState<FramingProgress | null>(null);
+  const [archiveFramingProgress, setArchiveFramingProgress] = useState<FramingProgress | null>(null);
+  const [reusedArchiveFramingCount, setReusedArchiveFramingCount] = useState<number | null>(null);
+  const archiveFramingPlan = useMemo(() =>
+    planArchiveFramingReview(importVisit, new Date().toISOString()), [importVisit]
+  );
   const [detailReviewProgress, setDetailReviewProgress] = useState<DetailReviewProgress | null>(null);
   const [selectedPlaceByVisionGroupId, setSelectedPlaceByVisionGroupId] = useState<Record<string, string>>({});
   const [excludedImageIdsByVisionGroupId, setExcludedImageIdsByVisionGroupId] = useState<Record<string, string[]>>({});
@@ -719,7 +742,6 @@ function App() {
   const selectedTimelineRef = useRef<HTMLElement | null>(null);
   const managedThumbnailObjectUrlsRef = useRef<Set<string>>(new Set());
   const latestImportVisitRef = useRef<Visit | null>(null);
-  const placeFramePreflightBatchIdsRef = useRef<Set<string>>(new Set());
   const [placeTraining, setPlaceTraining] = useState<PlaceTrainingState>(() => createEmptyPlaceTrainingState());
   const latestPlaceTrainingRef = useRef<PlaceTrainingState>(placeTraining);
   const savedDrafts = draftWorkspace.drafts;
@@ -2676,7 +2698,6 @@ function App() {
       }
 
       if (incomingBatchId) {
-        placeFramePreflightBatchIdsRef.current.add(incomingBatchId);
         await runImportedBatchPreflight({
           visit: mergedVisit,
           batchId: incomingBatchId,
@@ -2699,84 +2720,39 @@ function App() {
     [overviewObservationEngine, visionProvider]
   );
 
-  useEffect(() => {
-    if (!isArchiveHydrated || !importVisit) {
-      return;
-    }
+  function handleReuseArchiveFraming() {
+    const visit = latestImportVisitRef.current;
+    if (!visit || archiveFramingProgress?.running) return;
 
-    const latestBatch = importVisit.importBatches?.[importVisit.importBatches.length - 1];
-    if (!latestBatch || placeFramePreflightBatchIdsRef.current.has(latestBatch.id)) {
-      return;
-    }
+    const { reused } = planArchiveFramingReview(visit, new Date().toISOString());
+    if (reused.size === 0) return;
 
-    const hasUntriagedPhotos = (importVisit.imageRecords ?? []).some(
-      (record) =>
-        record.importBatchId === latestBatch.id &&
-        Boolean(record.thumbnailUrl) &&
-        isAutomaticPlaceMatchEligible(record) &&
-        record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
-    );
+    commitImportVisit({
+      ...visit,
+      imageRecords: (visit.imageRecords ?? []).map((record) => reused.get(record.id) ?? record),
+    });
+    setReusedArchiveFramingCount(reused.size);
+  }
 
-    if (hasUntriagedPhotos) {
-      placeFramePreflightBatchIdsRef.current.add(latestBatch.id);
-      setSortingAutoRunBatchId(null);
-      void runImportedBatchPreflight({
-        visit: importVisit,
-        batchId: latestBatch.id,
-        provider: visionProvider,
-        commitVisit: commitImportVisit,
-        commitTraining: (updater) => {
-          const next = updater(latestPlaceTrainingRef.current);
-          latestPlaceTrainingRef.current = next;
-          setPlaceTraining(next);
-        },
-        setProgress: setBatchVisionProgress,
-        setAutoRunBatchId: setSortingAutoRunBatchId,
-      });
-      return;
-    }
+  async function handleAnalyzeArchiveFraming() {
+    const visit = latestImportVisitRef.current;
+    if (!visit || archiveFramingProgress?.running || batchVisionProgress?.running || detailReviewProgress?.running) return;
 
-    const hasPreflightedMatchCandidates = (importVisit.imageRecords ?? []).some(
-      (record) =>
-        record.importBatchId === latestBatch.id &&
-        Boolean(record.thumbnailUrl) &&
-        isAutomaticPlaceMatchEligible(record) &&
-        record.placeFrameAssessment?.matchPromptVersion === PLACE_MATCH_PROMPT_VERSION
-    );
+    const { needsAnalysis } = planArchiveFramingReview(visit, new Date().toISOString());
+    const recordIds = needsAnalysis.slice(0, ARCHIVE_FRAMING_BATCH_SIZE);
+    if (recordIds.length === 0) return;
 
-    if (hasPreflightedMatchCandidates) {
-      setSortingAutoRunBatchId(latestBatch.id);
-    }
-
-    const olderUntriagedRecordIds = (importVisit.imageRecords ?? [])
-      .filter(
-        (record) =>
-          record.importBatchId !== latestBatch.id &&
-          Boolean(record.thumbnailUrl) &&
-          isAutomaticPlaceMatchEligible(record) &&
-          record.placeFrameAssessment?.matchPromptVersion !== PLACE_MATCH_PROMPT_VERSION
-      )
-      .map((record) => record.id);
-    const archiveRecheckKey = `archive-place-frame-v${PLACE_MATCH_PROMPT_VERSION}`;
-
-    if (olderUntriagedRecordIds.length > 0 && !placeFramePreflightBatchIdsRef.current.has(archiveRecheckKey)) {
-      placeFramePreflightBatchIdsRef.current.add(archiveRecheckKey);
-      setSortingAutoRunBatchId(null);
-      void runImportedBatchPreflight({
-        visit: importVisit,
-        recordIds: olderUntriagedRecordIds,
-        provider: visionProvider,
-        commitVisit: commitImportVisit,
-        commitTraining: (updater) => {
-          const next = updater(latestPlaceTrainingRef.current);
-          latestPlaceTrainingRef.current = next;
-          setPlaceTraining(next);
-        },
-        setProgress: setBatchVisionProgress,
-        setAutoRunBatchId: setSortingAutoRunBatchId,
-      });
-    }
-  }, [isArchiveHydrated, importVisit, visionProvider]);
+    await runImportedBatchPreflight({
+      visit,
+      recordIds,
+      archiveReview: true,
+      provider: visionProvider,
+      commitVisit: commitImportVisit,
+      commitTraining: commitPlaceTraining,
+      setProgress: setArchiveFramingProgress,
+      setAutoRunBatchId: setSortingAutoRunBatchId,
+    });
+  }
 
   const hasLegacyUnhashedRecords = useMemo(() => {
     return (importVisit?.imageRecords ?? []).some((record) => !record.contentHash);
@@ -3043,6 +3019,44 @@ function App() {
                 </p>
               ) : null}
             </section>
+
+            {importVisit ? (
+              <section className="sidebar-card" data-testid="archive-framing-review">
+                <h3>Review archive photo types</h3>
+                <p className="result-count">
+                  Saved analysis to apply: {archiveFramingPlan.reused.size} · Awaiting visual analysis: {archiveFramingPlan.needsAnalysis.length}
+                  {archiveFramingPlan.missingImages > 0 ? ` · ${archiveFramingPlan.missingImages} without available image data` : ""}.
+                </p>
+                <button
+                  type="button"
+                  className="secondary-action"
+                  disabled={archiveFramingPlan.reused.size === 0 || archiveFramingProgress?.running}
+                  onClick={handleReuseArchiveFraming}
+                >
+                  Apply saved analysis ({archiveFramingPlan.reused.size})
+                </button>
+                {" "}
+                <button
+                  type="button"
+                  className="secondary-action"
+                  disabled={archiveFramingPlan.needsAnalysis.length === 0 || archiveFramingProgress?.running || batchVisionProgress?.running || detailReviewProgress?.running}
+                  onClick={() => void handleAnalyzeArchiveFraming()}
+                >
+                  Analyze next {Math.min(ARCHIVE_FRAMING_BATCH_SIZE, archiveFramingPlan.needsAnalysis.length)} archive photos
+                </button>
+                <p className="result-count">Saved analysis uses no credits. New analysis uses one request per photo for framing and applies photo types.</p>
+                {reusedArchiveFramingCount !== null ? (
+                  <p className="result-count" role="status">Applied saved analysis to {reusedArchiveFramingCount} {reusedArchiveFramingCount === 1 ? "photo" : "photos"}.</p>
+                ) : null}
+                {archiveFramingProgress ? (
+                  <p className="result-count" role="status">
+                    {archiveFramingProgress.running ? "Analyzing" : archiveFramingProgress.stopped ? "Stopped" : "Finished"}{" "}
+                    {archiveFramingProgress.completed}/{archiveFramingProgress.total} · {archiveFramingProgress.failed} failed
+                    {archiveFramingProgress.stopped ? ` · ${archiveFramingProgress.stopped}` : ""}.
+                  </p>
+                ) : null}
+              </section>
+            ) : null}
 
             {batchOverview.length > 0 ? (
               <section className="sidebar-card archive-batches-card" data-testid="sidebar-batches-section">

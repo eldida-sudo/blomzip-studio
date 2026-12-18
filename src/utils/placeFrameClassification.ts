@@ -32,7 +32,7 @@ export function applyPlaceFrameAssessment(
     (assessment.frameType === "multiple-places" || assessment.frameType === "focused-place") &&
     assessment.confidence >= 0.85;
 
-  if (markOverview && isPlaceMatchEligible(record) && (clearOverview || broadMultiZoneFrame)) {
+  if (markOverview && !record.overviewAutoMarkDismissed && isPlaceMatchEligible(record) && (clearOverview || broadMultiZoneFrame)) {
     return {
       ...record,
       placeFrameAssessment: assessment,
