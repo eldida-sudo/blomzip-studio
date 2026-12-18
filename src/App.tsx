@@ -50,6 +50,7 @@ import {
   OVERVIEW_PLACE_LABEL,
   setOverviewVisiblePlaces,
 } from "./utils/courtyardOverview";
+import { applyPlaceFrameAssessment, DETAIL_IMAGE_LABEL, DETAIL_REVIEW_VERSION, isVisualDetail } from "./utils/placeFrameClassification";
 import { BulkPlaceAssignPanel } from "./components/BulkPlaceAssignPanel";
 import { PlaceDetailBulkPanel } from "./components/PlaceDetailBulkPanel";
 import {
@@ -194,7 +195,7 @@ const SUGGESTION_FILTER_OPTIONS: Array<{ value: SuggestionFilter; label: string 
   { value: "strong-change", label: "Strong change / comparison value" },
   { value: "overview-image", label: "Overview images" },
   { value: "detail-image", label: "Detail candidates" },
-  { value: "verified-detail", label: "Verified details" },
+  { value: "verified-detail", label: "Detail images" },
   { value: "by-place", label: "By place" },
   { value: "needs-review", label: "Needs review" },
   { value: "low-confidence", label: "Low confidence" },
@@ -519,25 +520,12 @@ function appThumbnailDebug(event: string, details: Record<string, unknown>) {
 }
 
 const PLACE_MATCH_PROMPT_VERSION = 7;
-const DETAIL_REVIEW_VERSION = 1;
 const DETAIL_REVIEW_BATCH_SIZE = 10;
 type DetailReviewProgress = {
   completed: number; total: number; failed: number; running: boolean;
   confirmed?: number; removed?: number; uncertain?: number;
   model?: string; inputTokens?: number; outputTokens?: number; stopped?: string;
 };
-
-function isVerifiedDetail(record: ImageRecord | undefined): boolean {
-  if (isPlaceDetailRecord(record)) return true;
-  if (record?.detailAssessment?.version === DETAIL_REVIEW_VERSION) {
-    return record.detailAssessment.classification === "detail" && record.detailAssessment.confidence >= 0.8;
-  }
-  const assessment = record?.placeFrameAssessment;
-  return Boolean(
-    assessment?.detailReviewVersion === DETAIL_REVIEW_VERSION &&
-    assessment.frameType === "close-up" && assessment.confidence >= 0.8
-  );
-}
 
 async function runImportedBatchPreflight(options: {
   visit: Visit;
@@ -601,37 +589,12 @@ async function runImportedBatchPreflight(options: {
           return currentVisit;
         }
 
-        const visiblePlaceCount = new Set([
-          ...(placeFrameAssessment.primaryPlaceId ? [placeFrameAssessment.primaryPlaceId] : []),
-          ...placeFrameAssessment.secondaryVisiblePlaceIds,
-        ]).size;
-        const broadMultiZoneFrame =
-          visiblePlaceCount >= 4 &&
-          (placeFrameAssessment.frameType === "multiple-places" ||
-            placeFrameAssessment.frameType === "focused-place") &&
-          placeFrameAssessment.confidence >= 0.85;
-        const autoMarkOverview =
-          !detailOnly && ((placeFrameAssessment.frameType === "courtyard-overview" &&
-            placeFrameAssessment.confidence >= 0.8) ||
-            broadMultiZoneFrame) &&
-          isPlaceMatchEligible(currentRecord);
-
+        const analyzedAt = new Date().toISOString();
         const nextVisit: Visit = {
           ...currentVisit,
           imageRecords: (currentVisit.imageRecords ?? []).map((record) =>
             record.id === imageRecord.id
-              ? {
-                  ...record,
-                  placeFrameAssessment,
-                  ...(autoMarkOverview
-                    ? {
-                        overviewClassification: {
-                          classifiedAt: new Date().toISOString(),
-                          source: "ai" as const,
-                        },
-                      }
-                    : {}),
-                }
+              ? applyPlaceFrameAssessment(record, placeFrameAssessment, analyzedAt, !detailOnly)
               : record
           ),
           entries: currentVisit.entries.map((entry) =>
@@ -639,7 +602,7 @@ async function runImportedBatchPreflight(options: {
               ? {
                   ...applyFrameTypeSuggestion(entry, placeFrameAssessment),
                   visualAnalysis: { ...visualAnalysis, placeFrameAssessment },
-                  updatedAt: new Date().toISOString(),
+                  updatedAt: analyzedAt,
                 }
               : entry
           ),
@@ -971,21 +934,27 @@ function App() {
       }
 
       const analysis = updatedEntry.visualAnalysis;
+      const previous = currentVisit.entries.find((entry) => entry.id === updatedEntry.id);
+      const newFraming = analysis !== previous?.visualAnalysis ? analysis?.placeFrameAssessment : undefined;
+      const framing = newFraming && {
+        ...newFraming,
+        matchPromptVersion: PLACE_MATCH_PROMPT_VERSION,
+        detailReviewVersion: DETAIL_REVIEW_VERSION,
+      };
       return {
         ...currentVisit,
-        status: currentVisit.status === "Finalized" ? currentVisit.status : "Review in progress",
-        imageRecords: analysis
-          ? (currentVisit.imageRecords ?? []).map((record) => {
-              if (record.id !== updatedEntry.imageRecordId) return record;
-              const { placeFrameAssessment: _previousAssessment, ...recordWithoutPreviousAssessment } = record;
-              return analysis.placeFrameAssessment
-                ? { ...recordWithoutPreviousAssessment, placeFrameAssessment: analysis.placeFrameAssessment }
-                : recordWithoutPreviousAssessment;
-            })
+        status: currentVisit.status === "Finalized" ? "Finalized" : "Review in progress",
+        imageRecords: framing
+          ? (currentVisit.imageRecords ?? []).map((record) =>
+              record.id === updatedEntry.imageRecordId
+                ? applyPlaceFrameAssessment(record, framing, updatedEntry.updatedAt)
+                : record
+            )
           : currentVisit.imageRecords,
-        entries: currentVisit.entries.map((entry) =>
-          entry.id === updatedEntry.id ? updatedEntry : entry
-        ),
+        entries: currentVisit.entries.map((entry) => {
+          if (entry.id !== updatedEntry.id) return entry;
+          return framing ? applyFrameTypeSuggestion(updatedEntry, framing) : updatedEntry;
+        }),
       };
     });
   }
@@ -1534,7 +1503,7 @@ function App() {
     const matchesSuggestionFilter =
       suggestionFilter === "all" ||
       (suggestionFilter === "verified-detail"
-        ? isVerifiedDetail(imageRecord)
+        ? isPlaceDetailRecord(imageRecord) || isVisualDetail(imageRecord)
         : entrySuggestionCategories.includes(suggestionFilter));
 
     const matchesBatchFilter = !activeBatchFilterId || imageRecord?.importBatchId === activeBatchFilterId;
@@ -2161,7 +2130,6 @@ function App() {
       return;
     }
 
-    let workingVisit = importVisit;
     let completed = 0;
     let failed = 0;
 
@@ -2174,28 +2142,33 @@ function App() {
         });
 
         const analyzedAt = new Date().toISOString();
-        workingVisit = {
-          ...workingVisit,
-          imageRecords: (workingVisit.imageRecords ?? []).map((record) => {
-            if (record.id !== imageRecord.id) return record;
-            const { placeFrameAssessment: _previousAssessment, ...recordWithoutPreviousAssessment } = record;
-            return visualAnalysis.placeFrameAssessment
-              ? { ...recordWithoutPreviousAssessment, placeFrameAssessment: visualAnalysis.placeFrameAssessment }
-              : recordWithoutPreviousAssessment;
-          }),
-          entries: workingVisit.entries.map((currentEntry) =>
-            currentEntry.id === entry.id
-              ? {
-                  ...currentEntry,
-                  visualAnalysis,
-                  updatedAt: analyzedAt,
-                }
-              : currentEntry
-          ),
+        const rawFraming = visualAnalysis.placeFrameAssessment;
+        const framing = rawFraming && {
+          ...rawFraming,
+          matchPromptVersion: PLACE_MATCH_PROMPT_VERSION,
+          detailReviewVersion: DETAIL_REVIEW_VERSION,
         };
+        commitImportVisit((currentVisit) => {
+          if (!currentVisit?.imageRecords?.some((record) => record.id === imageRecord.id)) return currentVisit;
 
-        workingVisit = applyStoryRecommendations(workingVisit);
-        commitImportVisit(workingVisit);
+          return applyStoryRecommendations({
+            ...currentVisit,
+            imageRecords: currentVisit.imageRecords.map((record) =>
+              record.id === imageRecord.id && framing
+                ? applyPlaceFrameAssessment(record, framing, analyzedAt)
+                : record
+            ),
+            entries: currentVisit.entries.map((currentEntry) =>
+              currentEntry.id === entry.id
+                ? {
+                    ...(framing ? applyFrameTypeSuggestion(currentEntry, framing) : currentEntry),
+                    visualAnalysis,
+                    updatedAt: analyzedAt,
+                  }
+                : currentEntry
+            ),
+          });
+        });
       } catch (error) {
         failed += 1;
         console.error(`Vision analysis failed for ${imageRecord.filename}`, error);
@@ -2496,6 +2469,7 @@ function App() {
     const entry = importVisit?.entries[index];
     const imageRecord = entry ? imageRecordsById.get(entry.imageRecordId) : undefined;
     const reviewed = entry?.reviewed;
+    const visualDetail = isVisualDetail(imageRecord);
     const displayTitle = getImageFilename(image, imageRecord);
     const thumbnailSrc = resolveGalleryThumbnailSrc(image, imageRecord);
     const suggestionCategories = entry?.analysisSuggestions?.categories ?? [];
@@ -2602,8 +2576,8 @@ function App() {
                 </span>
               ) : null}
 
-              {(image.favorite || image.hero || entry?.storySelected || entry?.hidden || isExternalRecord(imageRecord) || isOverviewRecord(imageRecord) || isPlaceDetailRecord(imageRecord)) ? (
-                <div className="gallery-card-curation" data-testid={`gallery-curation-${entry?.id ?? image.id}`} aria-label="Curator selections">
+              {(image.favorite || image.hero || entry?.storySelected || entry?.hidden || isExternalRecord(imageRecord) || isOverviewRecord(imageRecord) || isPlaceDetailRecord(imageRecord) || visualDetail) ? (
+                <div className="gallery-card-curation" data-testid={`gallery-curation-${entry?.id ?? image.id}`} aria-label="Photo labels and curator selections">
                   {image.favorite ? <span className="gallery-card-curation-chip">Favorite</span> : null}
                   {image.hero ? <span className="gallery-card-curation-chip">Hero</span> : null}
                   {entry?.storySelected ? <span className="gallery-card-curation-chip">Story</span> : null}
@@ -2621,6 +2595,10 @@ function App() {
                   {isPlaceDetailRecord(imageRecord) ? (
                     <span className="gallery-card-curation-chip" data-testid={`gallery-place-detail-${entry?.id ?? image.id}`}>
                       {PLACE_DETAIL_LABEL}
+                    </span>
+                  ) : visualDetail ? (
+                    <span className="gallery-card-curation-chip" data-testid={`gallery-detail-image-${entry?.id ?? image.id}`}>
+                      {DETAIL_IMAGE_LABEL}
                     </span>
                   ) : null}
                 </div>
@@ -3898,7 +3876,7 @@ function App() {
                 <div>
                   <span className="eyebrow">Visual detail review</span>
                   <p className="result-count">{filteredImages.length} visible candidates · {pendingDetailCandidates.length} awaiting visual analysis</p>
-                  <p className="result-count">Checks only the actual motif, using a smaller AI model. Place assignments and Story choices stay unchanged. Verified details are in the AI category filter.</p>
+                  <p className="result-count">Checks only the actual motif, using a smaller AI model. Place assignments and Story choices stay unchanged. Marked detail images are in the AI category filter.</p>
                   {detailReviewProgress ? (
                     <p className="result-count" role="status">
                       {detailReviewProgress.running ? "Analyzing" : detailReviewProgress.stopped ? "Stopped" : "Finished"} {detailReviewProgress.completed}/{detailReviewProgress.total} · {detailReviewProgress.failed} failed

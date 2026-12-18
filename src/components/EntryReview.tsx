@@ -4,6 +4,7 @@ import { listCanonicalPlaces } from "../data/canonicalPlaces";
 import { EXTERNAL_PLACE_LABEL, isExternalRecord } from "../utils/externalClassification";
 import { isOverviewRecord, OVERVIEW_PLACE_LABEL } from "../utils/courtyardOverview";
 import { isPlaceDetailRecord, PLACE_DETAIL_LABEL } from "../utils/placeDetail";
+import { DETAIL_IMAGE_LABEL, isVisualDetail } from "../utils/placeFrameClassification";
 import { createThumbnailUrlForRecord } from "../utils/createThumbnailUrls";
 import { getEntryEditorialRecommendations } from "../utils/entryRecommendations";
 import { applyStoryRecommendations } from "../utils/storyRecommendations";
@@ -1154,6 +1155,11 @@ export function EntryReview({ visit, initialEntryIndex = 0, onClose, onEntryUpda
             </label>
             <div className="entry-review-field entry-review-place-detail" data-testid="panel-place-detail">
               <span className="entry-review-label-on-light">{PLACE_DETAIL_LABEL}</span>
+              {!isPlaceDetail && isVisualDetail(imageRecord) ? (
+                <p data-testid="detail-image-status">
+                  Marked {DETAIL_IMAGE_LABEL} by visual analysis. You can add a place below if you know it.
+                </p>
+              ) : null}
               {isPlaceDetail ? (
                 <>
                   <p data-testid="place-detail-status">
@@ -1212,7 +1218,7 @@ export function EntryReview({ visit, initialEntryIndex = 0, onClose, onEntryUpda
                       ? "Return this photograph to the archive pool first."
                       : imageRecord?.placeId
                         ? "Uses this photograph's current place. Change the Canonical place above to use a different one."
-                        : "For close-ups of flowers, foliage or materials. You choose the place; Studio never infers it."}
+                        : "You can assign a known place to a close-up here."}
                   </p>
                 </>
               )}
@@ -1264,7 +1270,7 @@ export function EntryReview({ visit, initialEntryIndex = 0, onClose, onEntryUpda
               {isOverview ? (
                 <>
                   <p data-testid="overview-status">
-                    Marked {OVERVIEW_PLACE_LABEL}. This photograph shows the courtyard as a whole, so Studio will not pick a
+                    Marked {OVERVIEW_PLACE_LABEL}{imageRecord?.overviewClassification?.source === "ai" ? " by visual analysis" : ""}. This photograph shows the courtyard as a whole, so Studio will not pick a
                     single primary place for it.
                   </p>
                   <fieldset className="entry-review-overview-places" data-testid="overview-places">
@@ -1314,7 +1320,7 @@ export function EntryReview({ visit, initialEntryIndex = 0, onClose, onEntryUpda
                       ? "This photograph is assigned to a place. Set the place to Unassigned first; nothing is unassigned automatically."
                       : isExternal
                         ? "This photograph is marked External / Inspiration. Return it to the archive pool first."
-                        : "For wide views showing several places at once. Your choice only; Studio never sets this itself."}
+                        : "Studio marks clear overviews during visual analysis. You can also mark one here."}
                   </p>
                 </>
               )}
